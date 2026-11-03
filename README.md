@@ -5,7 +5,7 @@ Claude Code mods, published as one marketplace (`kims-mods`). Install only the o
 | Mod | What it does |
 |---|---|
 | `tps-meter` | Live generation speed and total elapsed time in the status line |
-| `subagent-panel` | Subagent and Codex runs (model, effort, usage, edited files) and Codex availability in a side pane |
+| `subagent-panel` | Your other Claude Code sessions, subagent and Codex runs (model, effort, usage, edited files) and Codex availability in a side pane |
 | `prompt-notes` | Sticky notes for prompts in a side pane, put into the prompt box with one click |
 
 ## tps-meter
@@ -47,6 +47,7 @@ sonnet-5-5 · 추론 medium
                                            [ 이력 지우기 ]
 ```
 
+- **Claude Code 세션** (desktop app only): your other sessions in the app, from its `list_sessions` tool, refreshed every 15 seconds while the pane is shown (or with 새로고침). A green ● 진행 중 session is running a turn now; a blue ● 완료 session is idle. Running sessions come first, then the most recently active, and the first 5 are shown (the rest as a count); archived sessions and this session are left out. Clicking a session hands its `claude://` link to the OS (`explorer.exe` on Windows, `xdg-open` or `open` elsewhere) so the app opens it. In the terminal, or when the lookup is denied, the section says so and stops refreshing until you press 새로고침.
 - **실행 중**: subagents and Codex runs that have not finished.
 - **작업 이력**: each prompt you send starts an entry; turns that a background task's completion notice starts are added to the same entry. Folded, it shows the time, the prompt's first line, steps done, how the turn ended (정상 종료, 중단됨, 오류) and how long it took, plus failed or denied tool calls. Unfolded, it lists the steps from the desktop app's task list (✓ done, ▶ in progress, · not started; steps left when the entry ended are marked 미완료), the background Bash commands it started, the subagents and Codex runs it started, and the closing recap. The last 20 entries are kept for the session. The task list has no failed state, so a step shows only whether it was completed; the entry's ending and tool errors tell whether things went wrong.
 

@@ -591,3 +591,214 @@ test('단계 없이 끝난 작업에 앞 작업의 단계가 섞이지 않는다
   expect(summary?.text ?? '').not.toContain('완료 ')
   await band.unmount()
 })
+
+const SESSIONS_TOOL = 'mcp__ccd_session_mgmt__list_sessions'
+
+const SESSION_ROWS = [
+  {
+    sessionId: 'local_idle',
+    // 제목에 제어 문자가 섞여도 패널 전체가 거부되지 않아야 한다.
+    title: '쉬고 있는\u001b[31m 세션',
+    cwd: 'D:\\work\\alpha',
+    isArchived: false,
+    isRunning: false,
+    lastActivityAt: '2026-11-03T00:11:37.119Z',
+    link: 'claude://claude.ai/epitaxy/local_idle',
+  },
+  {
+    sessionId: 'local_busy',
+    title: '돌고 있는 세션',
+    cwd: 'D:\\work\\beta',
+    isArchived: false,
+    isRunning: true,
+    lastActivityAt: '2026-11-03T00:05:00.000Z',
+    link: 'claude://claude.ai/epitaxy/local_busy',
+  },
+  {
+    sessionId: 'local_old',
+    title: '보관한 세션',
+    cwd: 'D:\\work\\gamma',
+    isArchived: true,
+    isRunning: false,
+    lastActivityAt: '2026-11-03T00:20:00.000Z',
+  },
+  {
+    sessionId: 'local_nolink',
+    title: '링크 없는 세션',
+    cwd: '/home/me/delta',
+    isArchived: false,
+    isRunning: false,
+    lastActivityAt: '2026-11-02T23:00:00.000Z',
+    link: 'https://example.com/not-a-deep-link',
+  },
+]
+
+test('세션 목록을 진행 중 먼저 녹색·청색으로 보이고 누르면 딥링크로 연다', async ($, on) => {
+  mock.clock(on)
+  const launched: string[][] = []
+  const toasts: string[] = []
+  on('tool.call', (_, e) =>
+    e.tool === SESSIONS_TOOL
+      ? { result: {}, text: JSON.stringify(SESSION_ROWS) }
+      : { result: {} },
+  )
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  on('process.run', (_, e) => {
+    launched.push([...e.argv])
+
+    return {
+      value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'sessions-refresh' })
+
+    expect((await ui.find({ type: 'Text', text: /^Claude Code 세션/ }))?.text).toBe(
+      'Claude Code 세션 (진행 1 · 완료 2) ',
+    )
+    // 보관한 세션은 빠지고, 진행 중인 세션이 최근 활동이 늦어도 위에 온다.
+    expect((await ui.findAll({ type: 'Button', text: /세션$/ })).map(one => one.key)).toEqual([
+      'session:local_busy',
+      'session:local_idle',
+      'session:local_nolink',
+    ])
+    const busy = await ui.find({ type: 'Text', text: /진행 중$/ })
+    expect(busy?.props.color).toBe('success')
+    const idle = await ui.findAll({ type: 'Text', text: /^ {2}완료$/ })
+    expect(idle.map(one => one.props.color)).toEqual(['#3b82f6', '#3b82f6'])
+    expect(await ui.find({ type: 'Text', text: /beta/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /delta/ })).toBeDefined()
+
+    await ui.press({ key: 'session:local_busy' })
+    // claude:// 가 아닌 링크는 OS에 넘기지 않는다.
+    await ui.press({ key: 'session:local_nolink' })
+    await ui.unmount()
+  }
+
+  expect(launched).toEqual([
+    ['explorer.exe', 'claude://claude.ai/epitaxy/local_busy'],
+    ['explorer.exe', 'claude://claude.ai/epitaxy/local_busy'],
+  ])
+  expect(toasts).toHaveLength(2)
+})
+
+test('세션 목록 도구가 없거나 거부되면 안내만 보이고 작업 이력에 오류로 세지 않는다', async ($, on) => {
+  mock.clock(on)
+  let isDenied = false
+  prompted(on)
+  on('tool.call', (_, e) => {
+    if (e.tool !== SESSIONS_TOOL) return { result: {} }
+    if (isDenied) return { deny: '사용자가 거부함' }
+    throw new Error('no such tool')
+  })
+
+  await $.prompt.submit({ text: '세션 보기' })
+  await $.turn.start({ text: '세션 보기', turnId: 't1' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'sessions-refresh' })
+  expect(await ui.find({ type: 'Text', text: /데스크톱 앱에서만/ })).toBeDefined()
+
+  isDenied = true
+  await ui.press({ key: 'sessions-refresh' })
+  expect((await ui.find({ type: 'Text', text: /거부되었습니다/ }))?.text).toBe(
+    '세션 목록 조회가 거부되었습니다: 사용자가 거부함',
+  )
+  expect(await ui.find({ type: 'Button', text: /세션$/ })).toBeUndefined()
+  await ui.unmount()
+
+  await $.turn.complete(complete('answer', 't1'))
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /도구 오류/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('Windows가 아니면 실패한 종료 코드는 다음 방법으로 넘어가고 모두 실패하면 안내한다', async ($, on) => {
+  mock.clock(on)
+  const launched: string[] = []
+  const toasts: string[] = []
+  on('tool.call', (_, e) =>
+    e.tool === SESSIONS_TOOL
+      ? { result: {}, text: JSON.stringify(SESSION_ROWS) }
+      : { result: {} },
+  )
+  on('env.get', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    launched.push(e.argv[0] ?? '')
+
+    return {
+      value: { exitCode: 4, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'sessions-refresh' })
+  await ui.press({ key: 'session:local_busy' })
+  await ui.unmount()
+
+  expect(launched).toEqual(['xdg-open', 'open'])
+  expect(toasts).toEqual(['세션을 열지 못했습니다. 사이드바에서 열어 주세요.'])
+})
+
+test('거부 사유에 제어 문자가 있어도 패널이 그려진다', async ($, on) => {
+  mock.clock(on)
+  on('tool.call', (_, e) =>
+    e.tool === SESSIONS_TOOL ? { deny: '\u001b[31m거부\u0000됨' } : { result: {} },
+  )
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'sessions-refresh' })
+    expect((await ui.find({ type: 'Text', text: /거부되었습니다/ }))?.text).toBe(
+      '세션 목록 조회가 거부되었습니다: [31m거부됨',
+    )
+    expect(await ui.find({ type: 'Button', key: 'sessions-refresh' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('세션은 진행 중을 먼저 해서 5개까지만 보이고 나머지는 개수로 알린다', async ($, on) => {
+  mock.clock(on)
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    sessionId: `local_${i}`,
+    title: `세션 ${i}`,
+    cwd: '/w',
+    isArchived: false,
+    // 가장 오래된 세션만 진행 중이어도 위쪽에 보여야 한다.
+    isRunning: i === 7,
+    lastActivityAt: `2026-11-03T00:0${9 - i}:00.000Z`,
+    link: `claude://claude.ai/epitaxy/local_${i}`,
+  }))
+  on('tool.call', (_, e) =>
+    e.tool === SESSIONS_TOOL ? { result: {}, text: JSON.stringify(rows) } : { result: {} },
+  )
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'sessions-refresh' })
+  expect((await ui.find({ type: 'Text', text: /^Claude Code 세션/ }))?.text).toBe(
+    'Claude Code 세션 (진행 1 · 완료 7) ',
+  )
+  expect((await ui.findAll({ type: 'Button', text: /^● 세션/ })).map(one => one.key)).toEqual([
+    'session:local_7',
+    'session:local_0',
+    'session:local_1',
+    'session:local_2',
+    'session:local_3',
+  ])
+  expect((await ui.find({ type: 'Text', text: /^ {2}외/ }))?.text).toBe(
+    '  외 3개 세션은 사이드바에서 볼 수 있습니다.',
+  )
+  await ui.unmount()
+})

@@ -66,6 +66,21 @@ export type CodexHealth =
   | { state: 'failed' }
   | { state: 'limited'; until?: string }
 
+// 데스크톱 앱 세션 목록(list_sessions)의 한 줄. 현재 세션은 앱이 빼고 준다.
+export type SessionRow = {
+  id: string
+  title: string
+  cwd: string
+  isRunning: boolean
+  lastActivityAt: number
+  // 앱에서 그 세션을 여는 claude:// 딥링크. 조직이 앱 링크를 끄면 없다.
+  link?: string
+}
+
+export type SessionList =
+  | { state: 'ok'; rows: SessionRow[]; fetchedAt: number }
+  | { state: 'unavailable'; reason: string; fetchedAt: number }
+
 declare module 'claude-code' {
   interface PluginState {
     'subagent-panel': {
@@ -76,6 +91,7 @@ declare module 'claude-code' {
       expanded: Shaped<string[]>
       jobs: Shaped<Job[]>
       currentJob: string | null
+      sessions: Shaped<SessionList | null>
     }
   }
 }

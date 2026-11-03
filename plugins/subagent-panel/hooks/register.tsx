@@ -10,6 +10,8 @@ import type {
   Run,
   RunStats,
   RunStatus,
+  SessionList,
+  SessionRow,
   StepStatus,
 } from '../types'
 
@@ -21,6 +23,12 @@ const JOB_KEEP = 20
 const MAIN = 'main'
 const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
 const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
+// 데스크톱 앱이 주는 세션 목록 도구. 터미널에서 실행하면 없다.
+const SESSIONS_TOOL = 'mcp__ccd_session_mgmt__list_sessions'
+const SESSION_LIMIT = 20
+// 진행 중인 세션이 먼저 정렬되므로 위쪽 몇 개만 보여도 돌고 있는 세션은 빠지지 않는다.
+const SESSION_SHOWN = 5
+const SESSION_POLL_MS = 15_000
 
 // 저장 형태가 바뀌면 shape 태그를 올린다. 이전 버전이 남긴 값은 버려진다.
 const runs = atom({ plugin: 'subagent-panel', key: 'runs' } as const, [], {
@@ -47,6 +55,9 @@ const currentJob = atom(
   { plugin: 'subagent-panel', key: 'currentJob' } as const,
   null,
 )
+const sessions = atom({ plugin: 'subagent-panel', key: 'sessions' } as const, null, {
+  shape: 'sessions-1',
+})
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit'])
 // Codex 출력에서 사용 한도를 알리는 문구. 리뷰 본문에 같은 단어가 나와도 오탐하지 않도록
@@ -571,6 +582,135 @@ async function noteTask($: EngineInterface, text: string): Promise<void> {
   await setCodex($, codexHealth(output, failed))
 }
 
+const SESSION_LABEL = { running: '진행 중', idle: '완료' } as const
+const SESSION_COLOR = { running: 'success', idle: '#3b82f6' } as const
+
+// 화면은 제어 문자가 든 글을 통째로 거부하므로, 다른 세션이 정한 제목·경로에서 빼 둔다.
+function plainText(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+}
+
+function toSession(item: unknown): SessionRow[] {
+  if (typeof item !== 'object' || item === null) return []
+  const row = item as Record<string, unknown>
+  if (typeof row.sessionId !== 'string' || row.isArchived === true) return []
+  const at = typeof row.lastActivityAt === 'string' ? Date.parse(row.lastActivityAt) : NaN
+  // OS에 넘길 값이므로 앱 딥링크 형태만 받는다.
+  const link = typeof row.link === 'string' && row.link.startsWith('claude://') ? row.link : undefined
+  const title = typeof row.title === 'string' ? plainText(row.title).trim() : ''
+
+  return [
+    {
+      id: row.sessionId,
+      title: title === '' ? '(제목 없음)' : title,
+      cwd: typeof row.cwd === 'string' ? plainText(row.cwd) : '',
+      isRunning: row.isRunning === true,
+      lastActivityAt: Number.isNaN(at) ? 0 : at,
+      ...(link === undefined ? {} : { link }),
+    },
+  ]
+}
+
+// 진행 중인 세션을 위에, 그다음은 최근 활동 순으로 둔다.
+function parseSessions(text: string): SessionRow[] | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(parsed)) return undefined
+
+  return parsed
+    .flatMap(toSession)
+    .sort((a, b) => Number(b.isRunning) - Number(a.isRunning) || b.lastActivityAt - a.lastActivityAt)
+}
+
+function folderName(cwd: string): string {
+  return cwd.split(/[\\/]/).filter(part => part !== '').pop() ?? ''
+}
+
+// 오늘 활동은 시각만, 그 전은 날짜도 함께 보인다.
+function activityTime(ms: number, now: number): string {
+  if (ms === 0) return ''
+  const at = new Date(ms)
+  const day = at.toDateString() === new Date(now).toDateString() ? '' : `${at.getMonth() + 1}/${at.getDate()} `
+
+  return `${day}${clockTime(ms)}`
+}
+
+// 조회가 거부되거나 도구가 없으면 자동 새로고침을 멈춘다. 새로고침 버튼은 다시 시도한다.
+let isSessionPollStopped = false
+let isFetchingSessions = false
+
+async function loadSessions($: EngineInterface): Promise<SessionList> {
+  const fetchedAt = await $.clock.now()
+  let ran: Awaited<ReturnType<EngineInterface['tool']['call']>>
+  try {
+    ran = await $.tool.call({ tool: SESSIONS_TOOL, limit: SESSION_LIMIT })
+  } catch {
+    isSessionPollStopped = true
+
+    return { state: 'unavailable', reason: 'Claude 데스크톱 앱에서만 볼 수 있습니다.', fetchedAt }
+  }
+  if (ran.deny !== undefined) {
+    isSessionPollStopped = true
+
+    const reason = clip(plainText(ran.deny), 80)
+
+    return { state: 'unavailable', reason: `세션 목록 조회가 거부되었습니다: ${reason}`, fetchedAt }
+  }
+  const rows = ran.isError === true || ran.text === undefined ? undefined : parseSessions(ran.text)
+  if (rows === undefined) {
+    return { state: 'unavailable', reason: '세션 목록을 읽지 못했습니다.', fetchedAt }
+  }
+
+  return { state: 'ok', rows: rows.slice(0, SESSION_LIMIT), fetchedAt }
+}
+
+async function fetchSessions($: EngineInterface): Promise<void> {
+  if (isFetchingSessions) return
+  isFetchingSessions = true
+  try {
+    const list = await loadSessions($)
+    await update($, sessions, () => list)
+  } finally {
+    isFetchingSessions = false
+  }
+}
+
+async function pollSessions($: EngineInterface): Promise<void> {
+  if (isSessionPollStopped || !(await isPaneShown($))) return
+  await fetchSessions($)
+}
+
+async function refreshSessions($: EngineInterface): Promise<void> {
+  isSessionPollStopped = false
+  await fetchSessions($)
+}
+
+// 딥링크를 OS에 넘겨 앱이 그 세션을 열게 한다. 셸을 거치지 않고 인자로만 넘긴다.
+async function openSession($: EngineInterface, row: SessionRow): Promise<void> {
+  const link = row.link
+  if (link === undefined) {
+    $.ui.toast('이 세션은 앱 링크가 없어 열 수 없습니다. 사이드바에서 열어 주세요.')
+    return
+  }
+  const isWindows = (await $.env.get('OS')) === 'Windows_NT'
+  const openers = isWindows ? [['explorer.exe', link]] : [['xdg-open', link], ['open', link]]
+  for (const argv of openers) {
+    try {
+      const { exitCode } = await $.process.run(argv)
+      // explorer.exe는 링크를 넘긴 뒤에도 종료 코드 1을 돌려줄 수 있어 Windows에서는 종료 코드를 보지 않는다.
+      if (isWindows || exitCode === 0) return
+    } catch {
+      // 다음 방법으로 연다
+    }
+  }
+  $.ui.toast('세션을 열지 못했습니다. 사이드바에서 열어 주세요.')
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -578,6 +718,8 @@ export const register: Register = on => {
       description: '서브에이전트·Codex 실행과 작업 단계 패널을 열거나 닫기',
     })
     if (await read($, isPaneOpen)) void quietly(() => openPane($))
+    // 다른 세션의 진행 상태는 앱에 물어야 알 수 있어, 패널이 보이는 동안만 주기적으로 묻는다.
+    $.clock.every(SESSION_POLL_MS, () => void quietly(() => pollSessions($)))
 
     return next(e)
   })
@@ -695,6 +837,8 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // 패널이 세션 목록을 조회한 호출은 작업 이력에 넣지 않는다.
+    if (next.origin.plugin === 'subagent-panel') return next(e)
     const name: string = e.tool
     const agentId = e.agentId
     const args = e as unknown as Record<string, unknown>
@@ -867,6 +1011,11 @@ export const register: Register = on => {
     const history = [...(await read($, jobs))].reverse()
     const health = codexText(await read($, codex))
     const opened = await read($, expanded)
+    const sessionList = await read($, sessions)
+    // 패널이 처음 그려질 때 목록을 가져온다. 이후로는 주기 조회가 갱신한다.
+    if (sessionList === null) void quietly(() => fetchSessions($))
+    const sessionRows = sessionList?.state === 'ok' ? sessionList.rows : []
+    const busy = sessionRows.filter(row => row.isRunning).length
     // 작업 기록 없이 끝난 실행(모드가 다시 로드되기 전 실행 등)은 이력 아래에 따로 모은다.
     const jobIds = new Set(history.map(job => job.id))
     const orphans = [...allRuns]
@@ -921,6 +1070,52 @@ export const register: Register = on => {
             {health.text}
           </Text>
         </Box>
+
+        <Box marginTop={1}>
+          <Text bold>
+            Claude Code 세션
+            {sessionList?.state === 'ok' ? ` (진행 ${busy} · 완료 ${sessionRows.length - busy})` : ''}{' '}
+          </Text>
+          <Button key="sessions-refresh" plain dimColor label="새로고침" onPress={() => refreshSessions($)} />
+        </Box>
+        {sessionList === null && <Text dimColor>세션 목록을 불러오는 중…</Text>}
+        {sessionList?.state === 'unavailable' && (
+          <Text dimColor wrap="wrap">
+            {sessionList.reason}
+          </Text>
+        )}
+        {sessionList?.state === 'ok' && sessionRows.length === 0 && (
+          <Text dimColor>다른 세션이 없습니다.</Text>
+        )}
+        {sessionList?.state === 'ok' &&
+          sessionRows.slice(0, SESSION_SHOWN).map(row => {
+            const status = row.isRunning ? 'running' : 'idle'
+
+            return (
+              <Box flexDirection="column">
+                {/* 누르면 그 세션을 앱에서 연다. */}
+                <Button key={`session:${row.id}`} plain onPress={() => openSession($, row)}>
+                  <Text color={SESSION_COLOR[status]}>● </Text>
+                  {clip(row.title, 40)}
+                </Button>
+                <Box>
+                  <Text color={SESSION_COLOR[status]}>
+                    {'  '}
+                    {SESSION_LABEL[status]}
+                  </Text>
+                  <Text dimColor wrap="truncate-end">
+                    {[folderName(row.cwd), activityTime(row.lastActivityAt, sessionList.fetchedAt)]
+                      .filter(part => part !== '')
+                      .map(part => ` · ${part}`)
+                      .join('')}
+                  </Text>
+                </Box>
+              </Box>
+            )
+          })}
+        {sessionRows.length > SESSION_SHOWN && (
+          <Text dimColor>  외 {sessionRows.length - SESSION_SHOWN}개 세션은 사이드바에서 볼 수 있습니다.</Text>
+        )}
 
         <Box marginTop={1}>
           <Text bold>실행 중 ({running.length})</Text>
