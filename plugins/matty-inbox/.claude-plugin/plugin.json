@@ -1,0 +1,27 @@
+{
+  "name": "matty-inbox",
+  "version": "0.1.0",
+  "description": "Reads 매티 (Matty) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were assigned or mentioned, with a toast when new ones arrive.",
+  "author": { "name": "kims" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "myName": {
+      "type": "string",
+      "title": "내 매티 이름",
+      "description": "멘션(@이름)과 작업자 지정을 판단할 때 찾는 이름",
+      "default": "김학규"
+    },
+    "pollMinutes": {
+      "type": "number",
+      "title": "메일 확인 주기(분)",
+      "description": "Gmail에서 매티 메일을 다시 가져오는 간격",
+      "default": 3
+    },
+    "days": {
+      "type": "number",
+      "title": "가져올 기간(일)",
+      "description": "최근 며칠 동안 받은 매티 메일을 보여 줄지",
+      "default": 14
+    }
+  }
+}

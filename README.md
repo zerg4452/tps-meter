@@ -7,6 +7,7 @@ Claude Code mods, published as one marketplace (`kims-mods`). Install only the o
 | `tps-meter` | Live generation speed and total elapsed time in the status line |
 | `subagent-panel` | Your other Claude Code sessions, subagent and Codex runs (model, effort, usage, edited files) and Codex availability in a side pane |
 | `prompt-notes` | Sticky notes for prompts in a side pane, put into the prompt box with one click |
+| `matty-inbox` | 매티 (Matty) notification mail from Gmail in a side pane, grouped by Task: new registrations, tasks you were assigned to or mentioned in |
 
 ## tps-meter
 
@@ -89,6 +90,42 @@ Opens a pane (`프롬프트 메모`) for prompts you want to keep at hand.
 
 `/notes` opens or closes the pane.
 
+## matty-inbox
+
+Opens a pane (`매티 알림`) that reads 매티 mail (`matty@easymedia.net`) through the session's Gmail connector and groups it by Task number, so every comment shows under the task it belongs to.
+
+```
+최근 14일 · 10:03 확인 새로고침 모두 확인
+새 작업 등록 (1)
+● #73069 [미래에셋자산운용] 긴급 보안 관련 요청건_1110
+  등록 오정선 · 16:58 · [2026] 미래에셋그룹&자산운용 영문
+  # 요청자 : 허성중(미래에셋자산운용 IT운영팀) # 요청 내용 …
+  [Task 열기] [요약 요청] [확인] 메일 1통 보기
+나를 지정·멘션 (1)
+● #70985 [HD현대오일뱅크] 국,영문 홍보영상 확인_1027
+  멘션 임혜경 · 09:41 · [2026] HD현대오일뱅크_통합
+  @김학규 님 개발 반영 후 말씀 부탁드립니다.
+▸ 확인함 (3)
+▸ 기타 댓글 (나를 멘션하지 않은 작업) (6)
+▸ 완료됨 (2)
+```
+
+- **새 작업 등록**: a `[작업등록]` mail for a task not seen before, whose name date (`_MMDD`) is the mail's own day.
+- **나를 지정·멘션**: a comment with `@<your name>`, or a `[작업등록]` mail for an existing task (an earlier mail for it, or a name date before the mail's day), shown as `작업자 지정·업데이트`. 매티 sends `[작업등록]` both when a task is created and when it is updated, and the mail does not list the assignees, so this is a guess from those two signals.
+- **기타 댓글**: tasks that only have comments that do not mention you. **완료됨**: tasks whose latest mail is `[작업완료]`.
+- Each task is a card with a faint rounded border, one line apart. 확인함, 기타 댓글 and 완료됨 are folded; opened, they show the 5 most recent tasks and `더 보기 (N건)` for the rest.
+- `확인` moves a task to 확인함 until a newer registration or mention for it arrives. `모두 확인` does it for every new one.
+- `Task 열기` opens the TaskURL in your default browser (only `easymedia.matty.works` addresses). `요약 요청` puts a prompt for the `matty-task-reader` skill into the prompt box. `메일 N통 보기` lists every mail of the task, each with `메일 열기` (Gmail).
+- Mail is fetched when a session starts and every 3 minutes, pane open or not. Each session shows a toast for a registration or mention that arrives after its own first fetch; mail already there is not announced. A band above the prompt counts the unchecked ones while there are any.
+- While another pane's tab is shown, a new registration or mention makes the tab title blink (`● 매티 새 알림 N` / `○ 매티 새 알림 N`, every 0.8s) until you look at the 매티 알림 tab; the dot of the band above the prompt blinks with it. Otherwise the tab reads `매티 알림 (N)`, N being the unchecked tasks. A pane you closed is not reopened. With one pane open the app draws no tab title, so only the band blinks.
+- 확인 state is shared by all sessions on this machine, one stored entry per task, so one session does not undo another's.
+- The Gmail server is found from the session's tool list (the Gmail connector's `search_threads`), then `claude.ai Gmail` and `Gmail` are tried. When none answers, the pane shows the names it tried.
+- Changing `myName` (or a new version of the mail rules) drops the cached mail and reads it again.
+- Only the Gmail connector's read tools (`search_threads`, `get_thread`) are called. Mail bodies are not stored, only the task number, title, project, author, time and a short excerpt.
+- Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14).
+
+`/matty-inbox` opens or closes the pane.
+
 ## Install
 
 Requires the `claude` CLI. Add the marketplace once:
@@ -111,6 +148,10 @@ claude plugin install subagent-panel@kims-mods --scope user
 claude plugin install prompt-notes@kims-mods --scope user
 ```
 
+```bash
+claude plugin install matty-inbox@kims-mods --scope user
+```
+
 They then load in every new session, including local sessions in the desktop app's Code tab.
 
 ## Update
@@ -131,6 +172,10 @@ claude plugin update subagent-panel
 claude plugin update prompt-notes
 ```
 
+```bash
+claude plugin update matty-inbox
+```
+
 Then run `/reload-plugins` in an open session, or start a new one.
 
 ## Uninstall
@@ -145,4 +190,8 @@ claude plugin uninstall subagent-panel
 
 ```bash
 claude plugin uninstall prompt-notes
+```
+
+```bash
+claude plugin uninstall matty-inbox
 ```
