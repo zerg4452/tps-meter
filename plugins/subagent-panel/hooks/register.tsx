@@ -971,6 +971,7 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // 요약은 왼쪽, 버튼은 오른쪽 끝에 두어 다른 mod 띠의 버튼과 세로로 맞춘다.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -989,10 +990,10 @@ export const register: Register = on => {
         : ` · 완료 ${done}/${plan.length}${current ? ` · ${clip(current.content, 16)}` : ''}`
 
     return (
-      <Box>
+      <Box justifyContent="space-between" columnGap={1}>
         <Text dimColor wrap="truncate-end">
           에이전트 진행 {running} · 끝남 {list.length - running}
-          {stepText}{' '}
+          {stepText}
         </Text>
         <Button
           key="toggle-panel"
