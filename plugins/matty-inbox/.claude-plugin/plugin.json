@@ -1,8 +1,10 @@
 {
   "name": "matty-inbox",
-  "version": "0.1.0",
-  "description": "Reads 매티 (Matty) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were assigned or mentioned, with a toast when new ones arrive.",
-  "author": { "name": "kims" },
+  "version": "0.2.0",
+  "description": "Reads 매티 (Matty) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were assigned or mentioned, with a toast when new ones arrive. A weekly report pane gathers the week’s tasks by project for the weekly meeting.",
+  "author": {
+    "name": "kims"
+  },
   "types": "./types/index.d.ts",
   "userConfig": {
     "myName": {
@@ -22,6 +24,24 @@
       "title": "가져올 기간(일)",
       "description": "최근 며칠 동안 받은 매티 메일을 보여 줄지",
       "default": 14
+    },
+    "weeklyFrom": {
+      "type": "string",
+      "title": "주간 보고 시작 요일",
+      "description": "주간 보고에 모을 기간의 첫 요일(월~일)",
+      "default": "월"
+    },
+    "weeklyTo": {
+      "type": "string",
+      "title": "주간 보고 끝 요일",
+      "description": "주간 보고에 모을 기간의 마지막 요일(월~일). 이 요일에 알림을 띄운다",
+      "default": "목"
+    },
+    "weeklyHour": {
+      "type": "number",
+      "title": "주간 보고 알림 시각(시)",
+      "description": "끝 요일 몇 시에 주간 보고 알림을 띄울지(0~23)",
+      "default": 15
     }
   }
 }

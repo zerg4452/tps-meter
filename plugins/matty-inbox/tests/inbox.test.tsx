@@ -625,3 +625,268 @@ test('Task 열기는 매티 주소만 브라우저로 넘긴다', async ($, on) 
   expect(opened).toEqual([['explorer.exe', `${TASK}71060`]])
   await ui.unmount()
 })
+
+// ── 주간 보고 ──────────────────────────────────────────────
+
+const WEEKLY = {
+  ...PANE,
+  requestId: 'matty-weekly',
+  props: { ...PANE.props, title: '매티 주간 보고' },
+} as const
+
+// 로컬 시간 기준(주간 보고는 PC 시간대의 요일로 나눈다). 2026-11-09가 월요일이다.
+function local(day: number, hour: number, minute = 0): number {
+  return new Date(2026, 10, day, hour, minute).getTime()
+}
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+const W_NEW: Message = {
+  id: 'w1',
+  subject: '[작업등록] [[2026] 자동차부품재단] [KAP] 신규 화면_1109 작업이 업데이트되었습니다.',
+  date: iso(local(9, 10)),
+  body: body('홍길동 (hong@easymedia.net)', '71300', ['[KAP] 신규 화면_1109', '신규 화면 만들어 주세요']),
+}
+
+// 예전에 등록된 작업(_1020)에 작업자로 지정됨
+const W_ASSIGN: Message = {
+  id: 'w2',
+  subject: '[작업등록] [[2026] 기가비스] [기가비스] 메뉴 수정_1020 작업이 업데이트되었습니다.',
+  date: iso(local(10, 11)),
+  body: body('오정선 (jeongseon@easymedia.net)', '71301', ['[기가비스] 메뉴 수정_1020', '메뉴 순서 변경']),
+}
+
+const W_ASSIGN_DONE: Message = {
+  id: 'w3',
+  subject: '[작업완료] [[2026] 기가비스] 고현정님이 [기가비스] 메뉴 수정_1020 작업을 완료하였습니다.',
+  date: iso(local(12, 16)),
+  body: body('고현정 (ko@easymedia.net)', '71301', ['[기가비스] 메뉴 수정_1020', '메뉴 순서 변경']),
+}
+
+const W_MENTION_1: Message = {
+  id: 'w4',
+  subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1102] @김학규 확인 부탁',
+  date: iso(local(11, 9)),
+  body: body('임혜경 (lim@easymedia.net)', '71302', ['@김학규 확인 부탁']),
+}
+
+const W_MENTION_2: Message = {
+  id: 'w5',
+  subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1102] @김학규 한 번 더 봐주세요',
+  date: iso(local(12, 14)),
+  body: body('임혜경 (lim@easymedia.net)', '71302', ['@김학규 한 번 더 봐주세요']),
+}
+
+// 금요일에 온 등록(기본 기간 월~목 밖)
+const W_FRIDAY: Message = {
+  id: 'w6',
+  subject: '[작업등록] [[2026] 도봉문화재단] [도봉] 공지 추가_1113 작업이 업데이트되었습니다.',
+  date: iso(local(13, 10)),
+  body: body('홍길동 (hong@easymedia.net)', '71303', ['[도봉] 공지 추가_1113', '공지 추가']),
+}
+
+// 지난주 목요일에 온 등록
+const W_LAST_WEEK: Message = {
+  id: 'w7',
+  subject: '[작업등록] [[2026] 기가비스] [기가비스] 번역 확인_1105 작업이 업데이트되었습니다.',
+  date: iso(local(5, 10)),
+  body: body('홍길동 (hong@easymedia.net)', '71304', ['[기가비스] 번역 확인_1105', '번역 확인']),
+}
+
+// 다른 사람을 멘션한 댓글(주간 보고에 넣지 않음)
+const W_OTHERS: Message = {
+  id: 'w8',
+  subject: '[[2026] 자동차부품재단:[KAP] 다른 작업_1110] @고현정 확인했습니다',
+  date: iso(local(10, 15)),
+  body: body('주경희 (jkh8258@easymedia.net)', '71305', ['@고현정 확인했습니다']),
+}
+
+const WEEK_MAILS = [W_NEW, W_ASSIGN, W_ASSIGN_DONE, W_MENTION_1, W_MENTION_2, W_FRIDAY, W_LAST_WEEK, W_OTHERS]
+
+// 세션들이 함께 쓰는 저장소를 테스트에서 들여다본다.
+function sharedStore(on: On): Map<string, unknown> {
+  const shared = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: structuredClone(shared.get(e.key)) }))
+  on('store.set', (_, e) => {
+    shared.set(e.key, structuredClone(e.value))
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    shared.delete(e.key)
+
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...shared.keys()] }))
+
+  return shared
+}
+
+test('주간 보고는 월~목에 나에게 온 신규·지정·멘션만 프로젝트별로 모은다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+
+    return { value: { isCopied: true } }
+  })
+  const filled: string[] = []
+  on('prompt.fill', (_, e) => {
+    filled.push(e.text)
+
+    return { isFilled: true }
+  })
+  gmail(on, () => WEEK_MAILS)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  await pane.unmount()
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...WEEKLY, surface })
+    expect(await ui.find({ type: 'Text', text: /^이번 주 · 11\/9\(월\) ~ 11\/12\(목\)$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^프로젝트 2개 · 작업 3건 \(신규 1 · 지정 1 · 멘션 1\)$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^자동차부품재단 \(2\)$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^기가비스 \(1\)$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^신규 등록$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^작업자 지정·업데이트$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^멘션 2회$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^완료$/ })).toBeDefined()
+    // 금요일, 지난주, 다른 사람 멘션은 넣지 않는다
+    expect(await ui.find({ type: 'Text', text: /#71303/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /#71304/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /#71305/ })).toBeUndefined()
+    await ui.unmount()
+  }
+
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  await ui.press({ key: 'weekly:copy' })
+  expect(copied[0]?.split('\n')).toEqual([
+    '## 매티 주간 작업 보고 · 11/9(월) ~ 11/12(목)',
+    '김학규 · 프로젝트 2개 · 작업 3건 (신규 1 · 지정 1 · 멘션 1)',
+    '',
+    '### 자동차부품재단 (2건)',
+    '- [신규 등록] #71300 [KAP] 신규 화면_1109 — 11/9(월) 홍길동',
+    '- [멘션 2회] #71302 [KAP] 문의 수정_1102 — 11/11(수) 임혜경',
+    '',
+    '### 기가비스 (1건)',
+    '- [지정 · 완료] #71301 [기가비스] 메뉴 수정_1020 — 11/10(화) 오정선',
+    '',
+    '※ 매티 알림 메일 기준입니다. 현재 진행 상태는 매티에서 확인하세요.',
+  ])
+
+  await ui.press({ key: 'weekly:ask' })
+  expect(filled).toEqual(['/matty-task-reader 주간 보고 2026-11-09 ~ 2026-11-12 (#71300, #71302, #71301)'])
+  await ui.unmount()
+})
+
+test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 옮길 수 있다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => WEEK_MAILS)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  await pane.unmount()
+
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 목요일')
+  expect(await ui.find({ type: 'Button', key: 'weekly:reset' })).toBeUndefined()
+
+  // 끝 요일을 금요일로 늘리면 금요일 등록도 들어오고, 바꾼 기간은 저장된다
+  await ui.press({ key: 'weekly:to' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 금요일')
+  expect(await ui.find({ type: 'Text', text: /^도봉문화재단 \(1\)$/ })).toBeDefined()
+  expect(shared.get('weeklyRange')).toEqual({ from: 1, to: 5 })
+  expect((await ui.find({ type: 'Button', key: 'weekly:reset' }))?.props.label).toBe('기본값(월~목)')
+
+  // 시작 요일을 끝 요일보다 뒤로 밀면 끝 요일도 같이 밀린다
+  for (let n = 0; n < 5; n += 1) await ui.press({ key: 'weekly:from' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:from' }))?.props.label).toBe('시작 토요일')
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 토요일')
+  expect(await ui.find({ type: 'Text', text: /^이 기간에 나에게 온/ })).toBeDefined()
+
+  await ui.press({ key: 'weekly:reset' })
+  expect(shared.has('weeklyRange')).toBe(false)
+  expect((await ui.find({ type: 'Button', key: 'weekly:from' }))?.props.label).toBe('시작 월요일')
+  expect(await ui.find({ type: 'Text', text: /#71303/ })).toBeUndefined()
+
+  // 지난주
+  expect(await ui.find({ type: 'Button', key: 'weekly:next' })).toBeUndefined()
+  await ui.press({ key: 'weekly:prev' })
+  expect(await ui.find({ type: 'Text', text: /^지난주 · 11\/2\(월\) ~ 11\/5\(목\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#71304 \[기가비스\] 번역 확인_1105/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#71300/ })).toBeUndefined()
+  await ui.press({ key: 'weekly:next' })
+  expect(await ui.find({ type: 'Text', text: /^이번 주 · / })).toBeDefined()
+  await ui.unmount()
+})
+
+test('다른 세션이 바꾸거나 기본값으로 돌린 기간을 다음 메일 확인 때 따라간다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => WEEK_MAILS)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 목요일')
+
+  // 다른 세션이 끝 요일을 금요일로 바꿨다
+  shared.set('weeklyRange', { from: 1, to: 5 })
+  await pane.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 금요일')
+  expect(await ui.find({ type: 'Text', text: /^도봉문화재단 \(1\)$/ })).toBeDefined()
+
+  // 다른 세션이 기본값으로 돌렸다
+  shared.delete('weeklyRange')
+  await pane.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 목요일')
+  expect(await ui.find({ type: 'Button', key: 'weekly:reset' })).toBeUndefined()
+  await ui.unmount()
+  await pane.unmount()
+})
+
+test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번만 알리고 탭을 연다', async ($, on) => {
+  const clock = mock.clock(on, { now: local(12, 14, 50) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  const opened: string[] = []
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+
+    return { value: { isPlaced: true } }
+  })
+  gmail(on, () => WEEK_MAILS.filter(mail => mail !== W_FRIDAY))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  // 목요일 15시 전에는 알리지 않는다
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([])
+  expect(opened).not.toContain('matty-weekly')
+
+  await clock.advance(15 * 60_000)
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([
+    '매티 주간 보고 · 11/9(월) ~ 11/12(목) 프로젝트 2개 · 작업 3건 (신규 1 · 지정 1 · 멘션 1)',
+  ])
+  expect(opened.filter(id => id === 'matty-weekly')).toHaveLength(1)
+  expect(shared.get('weeklyAlerted')).toBe(String(local(9, 0)))
+  await ui.unmount()
+})

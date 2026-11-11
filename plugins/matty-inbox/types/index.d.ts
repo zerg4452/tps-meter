@@ -21,6 +21,9 @@ export type MattyMail = {
   mailUrl?: string
 }
 
+// 주간 보고 기간: 요일 번호(월 1 ~ 일 7)
+export type WeeklyRange = { from: number; to: number }
+
 export type FetchStatus =
   | { state: 'idle' }
   | { state: 'loading'; at?: number }
@@ -39,6 +42,9 @@ declare module 'claude-code' {
       checked: Shaped<Record<string, number>>
       expanded: Shaped<string[]>
       isPaneOpen: boolean
+      // 주간 보고 탭에서 직접 바꾼 기간. from이 0이면 설정의 기본 기간
+      weeklyCustom: Shaped<WeeklyRange>
+      weeklyOffset: number
     }
   }
 }

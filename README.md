@@ -7,7 +7,7 @@ Claude Code mods, published as one marketplace (`kims-mods`). Install only the o
 | `tps-meter` | Live generation speed and total elapsed time in the status line |
 | `subagent-panel` | Your other Claude Code sessions, subagent and Codex runs (model, effort, usage, edited files) and Codex availability in a side pane |
 | `prompt-notes` | Sticky notes for prompts in a side pane, put into the prompt box with one click |
-| `matty-inbox` | 매티 (Matty) notification mail from Gmail in a side pane, grouped by Task: new registrations, tasks you were assigned to or mentioned in |
+| `matty-inbox` | 매티 (Matty) notification mail from Gmail in a side pane, grouped by Task: new registrations, tasks you were assigned to or mentioned in, plus a weekly report by project |
 
 ## tps-meter
 
@@ -122,9 +122,20 @@ Opens a pane (`매티 알림`) that reads 매티 mail (`matty@easymedia.net`) th
 - The Gmail server is found from the session's tool list (the Gmail connector's `search_threads`), then `claude.ai Gmail` and `Gmail` are tried. When none answers, the pane shows the names it tried.
 - Changing `myName` (or a new version of the mail rules) drops the cached mail and reads it again.
 - Only the Gmail connector's read tools (`search_threads`, `get_thread`) are called. Mail bodies are not stored, only the task number, title, project, author, time and a short excerpt.
-- Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14).
+- Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14), `weeklyFrom` (월), `weeklyTo` (목), `weeklyHour` (15).
 
 `/matty-inbox` opens or closes the pane.
+
+### 주간 보고
+
+A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period (default Monday to Thursday): new registrations, 작업자 지정·업데이트, and `@<your name>` mentions.
+- Tasks are grouped by project (the `[2026]` prefix dropped), the project with the most tasks first, and each task shows its kind, how many mentions came in the period, the day it first came, and `완료` once a completion mail arrived. Comments that mention only someone else are left out.
+- `시작 ○요일` / `끝 ○요일` move the period's first or last day by one. The period you set is kept for every session until you press `기본값(…)`, which goes back to `weeklyFrom`–`weeklyTo`. `◀ 이전 주` / `다음 주 ▶` look up to four weeks back.
+- `보고서 복사` copies a Markdown roll-up to paste into the meeting notes. `상세 보고서 요청` puts `/matty-task-reader 주간 보고 <기간> (#번호, …)` into the prompt box. The skill then opens each TaskURL for the live status and writes `reports/주간/주간보고_<end date>.md`.
+- Once `weeklyHour` o'clock on the last day has passed (Thursday 15:00 by default), the next mail check shows a toast and opens the pane, once a week across all sessions. If Claude Code was closed then, it happens at the first check later that week.
+- Weeks are cut by this computer's local time.
+
+`/matty-weekly` opens or closes it, and so does `주간 보고` at the top of the 매티 알림 pane.
 
 ## Install
 
