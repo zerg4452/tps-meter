@@ -1,0 +1,752 @@
+/* 색은 IntelliJ의 diff 화면(밝은 테마, 어두운 테마)을 따랐다. */
+:root {
+  color-scheme: light dark;
+  /* app.js의 LINE과 같아야 한다 */
+  --line: 20px;
+  --code-size: 13px;
+  --code-font: "JetBrains Mono", "D2Coding", Consolas, "Malgun Gothic", monospace;
+  --side: 340px;
+  --numw: 5ch;
+  --bg: #ffffff;
+  --fg: #080808;
+  --dim: #6c707e;
+  --panel: #f7f8fa;
+  --border: #dfe1e5;
+  --hover: #edf3ff;
+  --sel: #d4e2ff;
+  --accent: #3574f0;
+  --thumb: #c9ccd6;
+  --mod: #c2d8f2;
+  --mod-word: #9dbfeb;
+  --mod-strong: #6f9fd8;
+  --ins: #bee6be;
+  --ins-strong: #6cbf6c;
+  --del: #d6d6d6;
+  --del-strong: #9a9a9a;
+  --st-mod: #0033b3;
+  --st-add: #067d17;
+  --st-del: #6c707e;
+  --st-ren: #8a5a00;
+}
+
+/* 어두운 색. 설정에서 고른 테마(data-theme)가 시스템 설정보다 우선한다. 두 블록의 값은 같아야 한다. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1e1f22;
+    --fg: #bcbec4;
+    --dim: #868a91;
+    --panel: #2b2d30;
+    --border: #393b40;
+    --hover: #2e3136;
+    --sel: #2e436e;
+    --accent: #548af7;
+    --thumb: #4e5157;
+    --mod: #2c4257;
+    --mod-word: #43668f;
+    --mod-strong: #5b8cc0;
+    --ins: #294436;
+    --ins-strong: #4f9463;
+    --del: #45474a;
+    --del-strong: #7a7e85;
+    --st-mod: #6c9be0;
+    --st-add: #73bd79;
+    --st-del: #868a91;
+    --st-ren: #d6ae58;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1f22;
+  --fg: #bcbec4;
+  --dim: #868a91;
+  --panel: #2b2d30;
+  --border: #393b40;
+  --hover: #2e3136;
+  --sel: #2e436e;
+  --accent: #548af7;
+  --thumb: #4e5157;
+  --mod: #2c4257;
+  --mod-word: #43668f;
+  --mod-strong: #5b8cc0;
+  --ins: #294436;
+  --ins-strong: #4f9463;
+  --del: #45474a;
+  --del-strong: #7a7e85;
+  --st-mod: #6c9be0;
+  --st-add: #73bd79;
+  --st-del: #868a91;
+  --st-ren: #d6ae58;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.5 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  overflow: hidden;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 위쪽 경로 줄 */
+.top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.path-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.path-form label {
+  color: var(--dim);
+  flex: none;
+}
+
+.path-form input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: "JetBrains Mono", "D2Coding", Consolas, monospace;
+}
+
+.path-form button,
+.tools button,
+.list-head button,
+.top > button,
+.settings button,
+.more {
+  padding: 3px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.path-form button:hover,
+.tools button:hover,
+.list-head button:hover,
+.top > button:hover,
+.settings button:hover,
+.more:hover {
+  background: var(--hover);
+}
+
+.top > button {
+  flex: none;
+}
+
+/* 설정 창: 설정 버튼 아래에 뜬다. */
+.settings {
+  position: absolute;
+  top: 100%;
+  right: 12px;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+.settings label {
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.settings input,
+.settings select {
+  min-width: 0;
+  padding: 4px 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.settings button {
+  grid-column: 2;
+  justify-self: end;
+}
+
+/* 트리 보기의 폴더 줄 */
+.row.folder {
+  color: var(--fg);
+}
+
+.row.folder {
+  align-items: center;
+}
+
+/* 접기 화살표는 글자보다 크게 그려 누를 자리가 잘 보이게 한다. */
+.row.folder .caret {
+  flex: none;
+  width: 18px;
+  color: var(--fg);
+  font-size: 19px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.row .count {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.list-head .buttons {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.repo {
+  flex: none;
+  max-width: 45%;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 본문: 목록 | 경계 | 비교 */
+.body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--side);
+  min-width: 0;
+}
+
+.splitter {
+  flex: none;
+  width: 5px;
+  background: var(--border);
+  cursor: col-resize;
+}
+
+.splitter:hover,
+.splitter.dragging {
+  background: var(--accent);
+}
+
+.tabs {
+  display: flex;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs button {
+  flex: 1 1 0;
+  padding: 7px 4px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.tabs button[aria-selected="true"] {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.lists {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 5px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--dim);
+}
+
+.list-head button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.list-head .text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.scroll.half {
+  flex-grow: 1.3;
+  border-bottom: 1px solid var(--border);
+}
+
+.note {
+  padding: 12px 10px;
+  color: var(--dim);
+  white-space: pre-wrap;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 10px;
+  background: none;
+  border: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row.selected,
+.row.current {
+  background: var(--sel);
+}
+
+.row .badge {
+  flex: none;
+  width: 1.2em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.row .name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row .dir,
+.row .time {
+  color: var(--dim);
+}
+
+.row .dir {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row .time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.row.modified .badge,
+.row.modified .name {
+  color: var(--st-mod);
+}
+
+.row.added .badge,
+.row.added .name {
+  color: var(--st-add);
+}
+
+.row.deleted .badge,
+.row.deleted .name {
+  color: var(--st-del);
+}
+
+.row.deleted .name {
+  text-decoration: line-through;
+}
+
+.row.renamed .badge,
+.row.renamed .name {
+  color: var(--st-ren);
+}
+
+.row.commit {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.commit .subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit .meta {
+  display: flex;
+  gap: 8px;
+  color: var(--dim);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.commit .hash {
+  font-family: "JetBrains Mono", "D2Coding", Consolas, monospace;
+  color: var(--accent);
+}
+
+.ref {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.day {
+  padding: 6px 10px 2px;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.more {
+  display: block;
+  margin: 8px auto;
+}
+
+.commit-message {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 4.8em;
+  overflow: auto;
+  flex: none;
+}
+
+/* 비교 영역 */
+.view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.message {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--dim);
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.diff {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--numw) 44px var(--numw) minmax(0, 1fr) 14px;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+  line-height: var(--line);
+}
+
+.label {
+  padding: 3px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--dim);
+  font: 12px/1.5 system-ui, "Malgun Gothic", sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.label.left {
+  grid-column: 1 / 3;
+}
+
+.label.mid {
+  grid-column: 3;
+  padding: 0;
+}
+
+.label.right {
+  grid-column: 4 / 7;
+}
+
+.code {
+  overflow: scroll;
+  outline: none;
+  tab-size: 4;
+}
+
+.code::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+/* 왼쪽 세로 스크롤 막대는 숨긴다. 오른쪽 막대 하나로 양쪽이 함께 움직인다. */
+#code-left::-webkit-scrollbar {
+  width: 0;
+}
+
+.code::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  background-clip: content-box;
+  border: 3px solid transparent;
+  border-radius: 6px;
+}
+
+.code::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.inner {
+  width: max-content;
+  min-width: 100%;
+}
+
+.inner > div {
+  padding: 0 10px;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.ln {
+  height: var(--line);
+}
+
+.mod {
+  background: var(--mod);
+}
+
+.ins {
+  background: var(--ins);
+}
+
+.del {
+  background: var(--del);
+}
+
+.w {
+  background: var(--mod-word);
+  border-radius: 2px;
+}
+
+/* 반대쪽에만 있는 변경이 이쪽에서는 어디에 끼는지 가는 줄로 표시한다. */
+.inner > .gap,
+.bg.gap {
+  height: 0;
+  padding: 0;
+  overflow: visible;
+  position: relative;
+  background: none;
+}
+
+.gap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 2px;
+}
+
+.gap.ins::after {
+  background: var(--ins-strong);
+}
+
+.gap.del::after {
+  background: var(--del-strong);
+}
+
+.nums {
+  position: relative;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--dim);
+  user-select: none;
+}
+
+.nums-inner {
+  position: relative;
+  will-change: transform;
+}
+
+.nums pre {
+  position: relative;
+  margin: 0;
+  padding: 0 6px;
+  font: inherit;
+  text-align: right;
+}
+
+.bg {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.bg.gap {
+  position: absolute;
+}
+
+.ribbon {
+  width: 100%;
+  height: 100%;
+  background: var(--panel);
+}
+
+.ribbon path {
+  stroke: none;
+}
+
+.ribbon .mod {
+  fill: var(--mod);
+}
+
+.ribbon .ins {
+  fill: var(--ins);
+}
+
+.ribbon .del {
+  fill: var(--del);
+}
+
+.overview {
+  position: relative;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.overview div {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  min-height: 3px;
+}
+
+.overview .mod {
+  background: var(--mod-strong);
+}
+
+.overview .ins {
+  background: var(--ins-strong);
+}
+
+.overview .del {
+  background: var(--del-strong);
+}
+
+.absent {
+  position: sticky;
+  left: 0;
+  padding: 24px 10px;
+  color: var(--dim);
+  font-family: system-ui, "Malgun Gothic", sans-serif;
+}

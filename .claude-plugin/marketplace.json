@@ -5,6 +5,7 @@
     { "name": "tps-meter", "source": "./" },
     { "name": "subagent-panel", "source": "./plugins/subagent-panel" },
     { "name": "prompt-notes", "source": "./plugins/prompt-notes" },
-    { "name": "matty-inbox", "source": "./plugins/matty-inbox" }
+    { "name": "matty-inbox", "source": "./plugins/matty-inbox" },
+    { "name": "side-diff", "source": "./plugins/side-diff" }
   ]
 }

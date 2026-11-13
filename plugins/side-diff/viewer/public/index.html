@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>좌우 비교</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <form id="path-form" class="path-form">
+    <label for="path">경로</label>
+    <input id="path" name="path" list="recent" spellcheck="false" autocomplete="off" placeholder="폴더나 파일 경로를 넣고 Enter">
+    <datalist id="recent"></datalist>
+    <button type="submit">적용</button>
+  </form>
+  <div id="repo" class="repo"></div>
+  <button type="button" id="settings-toggle" aria-expanded="false" aria-controls="settings">설정</button>
+  <div id="settings" class="settings" hidden>
+    <label for="set-font">코드 글꼴</label>
+    <input id="set-font" list="fonts" spellcheck="false" autocomplete="off" placeholder="기본값 (JetBrains Mono, D2Coding, Consolas)">
+    <datalist id="fonts">
+      <option value="JetBrains Mono"></option>
+      <option value="D2Coding"></option>
+      <option value="Consolas"></option>
+      <option value="Cascadia Code"></option>
+      <option value="NanumGothicCoding"></option>
+      <option value="Malgun Gothic"></option>
+    </datalist>
+    <label for="set-size">글자 크기</label>
+    <input id="set-size" type="number" min="9" max="28" step="1">
+    <label for="set-theme">테마</label>
+    <select id="set-theme">
+      <option value="system">시스템 설정 따름</option>
+      <option value="light">밝게</option>
+      <option value="dark">어둡게</option>
+    </select>
+    <button type="button" id="set-reset">기본값으로</button>
+  </div>
+</header>
+<div class="body">
+  <aside class="side">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="changes">변경점</button>
+      <button type="button" role="tab" data-tab="log">깃 이력</button>
+      <button type="button" role="tab" data-tab="local">로컬 히스토리</button>
+    </div>
+    <div class="lists" id="lists"></div>
+  </aside>
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" title="끌어서 목록 폭 조절"></div>
+  <main class="view">
+    <div class="view-head" id="view-head" hidden>
+      <div class="file-title" id="file-title"></div>
+      <div class="tools">
+        <span id="count" class="count"></span>
+        <button type="button" id="prev" title="이전 변경 (Shift+F7)">↑ 이전</button>
+        <button type="button" id="next" title="다음 변경 (F7)">↓ 다음</button>
+        <label class="check"><input type="checkbox" id="ignore-space"> 공백 무시</label>
+      </div>
+    </div>
+    <div class="diff" id="diff" hidden>
+      <div class="label left" id="label-left"></div>
+      <div class="label mid"></div>
+      <div class="label right" id="label-right"></div>
+      <div class="code" id="code-left" tabindex="0"><div class="inner"></div></div>
+      <div class="nums" id="nums-left"></div>
+      <svg class="ribbon" id="ribbon" aria-hidden="true"></svg>
+      <div class="nums" id="nums-right"></div>
+      <div class="code" id="code-right" tabindex="0"><div class="inner"></div></div>
+      <div class="overview" id="overview" title="변경 위치. 누르면 그 자리로 이동"></div>
+    </div>
+    <div class="message" id="message">왼쪽 목록에서 파일을 선택하세요.</div>
+  </main>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

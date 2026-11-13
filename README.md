@@ -8,6 +8,7 @@ Claude Code mods, published as one marketplace (`kims-mods`). Install only the o
 | `subagent-panel` | Your other Claude Code sessions, subagent and Codex runs (model, effort, usage, edited files) and Codex availability in a side pane |
 | `prompt-notes` | Sticky notes for prompts in a side pane, put into the prompt box with one click |
 | `matty-inbox` | 매티 (Matty) notification mail from Gmail in a side pane, grouped by Task: new registrations, tasks you were assigned to or mentioned in, plus a weekly report by project |
+| `side-diff` | Files changed since the last commit in a side pane, opened in a separate IntelliJ-style side-by-side diff window with git history by commit and a local history of Claude's edits |
 
 ## tps-meter
 
@@ -137,6 +138,34 @@ A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the task
 
 `/matty-weekly` opens or closes it, and so does `주간 보고` at the top of the 매티 알림 pane.
 
+## side-diff
+
+Opens a pane (`변경 파일`) that lists the files changed since the last commit, and a separate window that shows a file's before and after side by side, the way IntelliJ's diff does. Read-only. Needs `git` and Node.js 18 or newer on the PATH; the window opens in Edge or Chrome app mode on Windows (no tabs or address bar), otherwise in the default browser.
+
+```
+[ 비교 창 열기 ]                        새로고침
+마지막 커밋 대비 변경 3개 · 14:02 확인
+M register.tsx  plugins/side-diff/hooks/
+A 새 문서.md  docs/
+D old.ts  src/
+```
+
+- Clicking a file opens the window on that file. `비교 창 열기` (or `/side-diff`) opens it without picking one. The list is read again when a turn that edited files ends, or with 새로고침.
+- **경로**: the box at the top of the window takes any folder or file path on this computer; the three tabs then cover that path. It starts at the session's folder.
+- **변경점**: files changed against the last commit (`HEAD`), untracked files included.
+- **깃 이력**: commits that touched the path (hash, tags and branches, author, time), 50 at a time. Picking a commit lists its files below, compared with its first parent; picking a file shows the diff.
+- **로컬 히스토리**: every `Edit`, `Write` or `NotebookEdit` Claude made in a session with this mod on, newest first, with the file's content before and after. Edits you make yourself in an editor are not recorded.
+- **Diff**: before on the left, after on the right, changed blocks tinted (modified blue, added green, deleted gray) and joined by a ribbon in the middle; inside a modified line the changed words are darker. The two sides scroll together. `↑ 이전` / `↓ 다음` (Shift+F7 / F7) move between changes, the strip at the right edge marks where they are, and `공백 무시` compares lines without whitespace. Line endings (CRLF or LF) are never counted as a change. Files over 3 MB and binary files are not compared.
+- **트리로 / 목록으로**: the button above a file list (변경점, and a commit's files) switches between one line per file and a folder tree like IntelliJ's. A folder that holds only one folder is joined with it on one line (`docs/2026-11/…`), each folder shows how many files are under it, and clicking a folder folds it.
+- **설정** (top right): code font (any font installed on this computer), font size (9–28, the line height follows it) and theme (system, light or dark). Changes apply at once and are remembered on this computer; `기본값으로` puts them back.
+- Drag the bar between the list and the diff to change the list's width.
+- The viewer is a small Node server that listens on `127.0.0.1` only and answers only requests that carry a key made anew each time it starts; it runs `git` read commands and reads files, and changes nothing. It starts the first time the window is opened and ends with the session.
+- Local history is kept outside the project, in `~/.claude/side-diff/history` on this computer, and is never sent anywhere. Each entry holds a copy of the file's text before and after, so files likely to hold secrets (`.env*`, `*.pem`, `*.key`, `credentials`, `.npmrc` and the like) and files over about 1 MB are not recorded. Entries older than `keepDays` are deleted when a session starts, and at most 2000 are kept.
+- The viewer runs `git` in the folder you give it, with signature checks, external diff tools, the pager and the file-system monitor turned off. A repository can still name its own content filters in its git settings, which git runs when it compares files, so point the window only at folders you trust, as you would before running `git status` in them.
+- Options (`/plugin` → side-diff): `recordHistory` (on; turn it off to stop keeping local history), `keepDays` (14).
+
+`/side-diff-panel` opens or closes the pane.
+
 ## Install
 
 Requires the `claude` CLI. Add the marketplace once:
@@ -163,6 +192,10 @@ claude plugin install prompt-notes@kims-mods --scope user
 claude plugin install matty-inbox@kims-mods --scope user
 ```
 
+```bash
+claude plugin install side-diff@kims-mods --scope user
+```
+
 They then load in every new session, including local sessions in the desktop app's Code tab.
 
 ## Update
@@ -187,6 +220,10 @@ claude plugin update prompt-notes
 claude plugin update matty-inbox
 ```
 
+```bash
+claude plugin update side-diff
+```
+
 Then run `/reload-plugins` in an open session, or start a new one.
 
 ## Uninstall
@@ -205,4 +242,8 @@ claude plugin uninstall prompt-notes
 
 ```bash
 claude plugin uninstall matty-inbox
+```
+
+```bash
+claude plugin uninstall side-diff
 ```
