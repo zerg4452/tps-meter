@@ -10,6 +10,10 @@ const SENDER = 'matty@easymedia.net'
 // Gmail 커넥터의 서버 이름은 연결 방식에 따라 다르다(claude.ai 커넥터는 id로 등록되기도 한다).
 // 도구 목록에서 Gmail의 search_threads를 찾아 그 서버 이름을 먼저 쓰고, 아래 이름은 그다음에 시도한다.
 const GMAIL_SERVERS = ['claude.ai Gmail', 'Gmail', 'gmail']
+// Gmail 커넥터만 함께 갖는 도구. 서버 이름에 Gmail이 없어도 이 도구가 모두 있으면 Gmail 커넥터로 본다.
+const GMAIL_TOOLS = ['search_threads', 'get_thread', 'list_labels', 'create_draft']
+// 마지막으로 연결된 Gmail 서버 이름(다음 세션에서 먼저 시도한다)
+const STORE_GMAIL = 'gmailServer'
 const SEARCH_PAGE = 50
 // 검색은 최신순이라 한 페이지가 모두 이미 읽은 메일이면 거기서 멈춘다. 처음에는 이만큼까지 넘긴다.
 const SEARCH_PAGES = 10
@@ -109,6 +113,8 @@ type Settings = {
   // 주간 보고 기본 기간(요일 번호, 월 1 ~ 일 7)과 알림 시각(끝 요일의 몇 시)
   weekly: WeeklyRange
   weeklyHour: number
+  // Gmail 커넥터의 서버 이름을 직접 정한 값. 비어 있으면 찾아서 쓴다.
+  gmailServer: string
 }
 
 // new: 처음 등록된 작업, mine: 기존 작업에 지정되었거나 나를 멘션, comments: 그 밖의 댓글만 있는 작업
@@ -166,6 +172,7 @@ function readSettings(options: Readonly<Record<string, unknown>>): Settings {
     days: Math.min(60, Math.max(1, Number.isFinite(days) ? days : 14)),
     weekly: fixRange({ from: dayNo(options.weeklyFrom, 1), to: dayNo(options.weeklyTo, 4) }),
     weeklyHour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 15,
+    gmailServer: typeof options.gmailServer === 'string' ? options.gmailServer.trim() : '',
   }
 }
 
@@ -493,9 +500,12 @@ async function callGmail(
   $: EngineInterface,
   tool: 'search_threads' | 'get_thread',
   args: Record<string, unknown>,
+  wanted: string,
 ): Promise<unknown> {
-  const order = gmailServer === undefined ? await gmailServers($) : [gmailServer]
+  const order = gmailServer === undefined ? await gmailServers($, wanted) : [gmailServer]
   let failure: unknown
+  // 서버가 답은 했지만 오류였던 첫 응답(인증 만료 등)
+  let refused: string | undefined
   for (const server of order) {
     let result: McpToolResult
     try {
@@ -504,30 +514,66 @@ async function callGmail(
       failure = error
       continue
     }
-    gmailServer = server
-    if (result.isError) throw new GmailError(clip(plain(resultText(result)) || 'Gmail 호출이 실패했습니다.', 160))
+    // 오류를 돌려준 서버는 기억하지 않고 다음 후보를 본다.
+    if (result.isError) {
+      refused ??= clip(plain(resultText(result)) || 'Gmail 호출이 실패했습니다.', 160)
+      continue
+    }
+    if (gmailServer !== server) {
+      gmailServer = server
+      // 다음 세션에서 먼저 시도하도록 정상 응답한 서버 이름을 기억한다. 저장에 실패해도 조회는 계속한다.
+      await $.store.set(STORE_GMAIL, server).catch(() => undefined)
+    }
 
     return resultData(result)
   }
+  // 쓰던 서버가 실패했으면 다음 조회 때 후보를 다시 찾는다.
   gmailServer = undefined
+  if (refused !== undefined) throw new GmailError(refused)
   const reason = plain(failure instanceof Error ? failure.message : String(failure ?? ''))
-  throw new GmailError(clip(`Gmail 커넥터에 연결하지 못했습니다(시도: ${order.join(', ')}). ${reason}`.trim(), 240))
+  throw new GmailError(
+    clip(
+      `Gmail 커넥터에 연결하지 못했습니다(시도: ${order.join(', ')}). 커넥터가 켜져 있는데도 이러면 옵션 gmailServer에 서버 이름을 넣어 주세요. ${reason}`.trim(),
+      300,
+    ),
+  )
 }
 
-// 세션 도구 목록에서 Gmail의 search_threads(mcp__<서버>__search_threads)를 찾아 서버 이름을 얻는다.
+// 도구의 전체 이름(mcp__<서버>__<도구>)을 서버 표기와 도구 이름으로 나눈다.
+function splitToolName(name: string): { server: string; tool: string } | undefined {
+  const cut = name.lastIndexOf('__')
+  if (!name.startsWith('mcp__') || cut <= 'mcp__'.length) return undefined
+
+  return { server: name.slice('mcp__'.length, cut), tool: name.slice(cut + 2) }
+}
+
+// Gmail 서버로 시도할 이름을 순서대로 준다: 옵션으로 정한 이름, 그다음 후보들
+// (이름·설명에 Gmail이 든 서버, Gmail 커넥터의 도구 구성을 가진 서버, 기본 이름).
+// 후보 가운데 지난번에 연결된 서버가 있으면 그것부터 시도한다.
+// 앱에 따라 커넥터가 id로 등록되어 이름에 Gmail이 없을 수 있어 도구 구성도 본다.
 // $.mcp.call은 도구 이름에 쓰인 서버 표기도 받는다.
-async function gmailServers($: EngineInterface): Promise<string[]> {
-  const found: string[] = []
+async function gmailServers($: EngineInterface, wanted: string): Promise<string[]> {
+  const named: string[] = []
+  const toolsOf = new Map<string, Set<string>>()
+  const note = (name: string) => {
+    const split = splitToolName(name)
+    if (split === undefined) return undefined
+    const tools = toolsOf.get(split.server) ?? new Set<string>()
+    toolsOf.set(split.server, tools.add(split.tool))
+
+    return split
+  }
   try {
     for (const tool of await $.tool.list()) {
-      const match = /^mcp__(.+)__search_threads$/.exec(tool.name)
-      const server = match?.[1]
-      if (server !== undefined && /gmail/i.test(`${server} ${tool.description}`)) found.push(server)
+      const split = note(tool.name)
+      if (split?.tool === 'search_threads' && /gmail/i.test(`${split.server} ${tool.description}`)) {
+        named.push(split.server)
+      }
     }
   } catch {
     // 목록을 못 읽으면 다음 방법으로 찾는다
   }
-  // 지연 로드(ToolSearch) 도구는 위 목록에 없을 수 있어, 컨텍스트 분석에 실린 MCP 도구의 서버 이름도 본다.
+  // 지연 로드(ToolSearch) 도구는 위 목록에 없을 수 있어, 컨텍스트 분석에 실린 MCP 도구도 본다.
   try {
     const usage = await $.session.usage({ breakdown: 'summary' })
     const breakdown = (usage.context as { breakdown?: { mcpTools?: readonly unknown[] } }).breakdown
@@ -535,14 +581,20 @@ async function gmailServers($: EngineInterface): Promise<string[]> {
       if (!isRecord(tool)) continue
       const name = str(tool.name)
       const server = str(tool.serverName)
-      // 메일 검색어를 다른 서비스로 보내지 않도록 이름에 Gmail이 든 서버만 쓴다.
-      if (server !== '' && /__search_threads$/.test(name) && /gmail/i.test(`${server} ${name}`)) found.push(server)
+      note(name)
+      if (server !== '' && /__search_threads$/.test(name) && /gmail/i.test(`${server} ${name}`)) named.push(server)
     }
   } catch {
-    // 기본 이름만 시도한다
+    // 아래 이름만 시도한다
   }
+  // 메일 검색어를 다른 서비스로 보내지 않도록, Gmail 커넥터만 함께 갖는 도구가 모두 있는 서버만 고른다.
+  const shaped = [...toolsOf].filter(([, tools]) => GMAIL_TOOLS.every(tool => tools.has(tool))).map(([server]) => server)
+  const candidates = [...named, ...shaped, ...GMAIL_SERVERS]
+  // 지난번에 연결된 서버는 지금도 Gmail 후보일 때만 맨 앞에 둔다. 기억만으로는 호출하지 않는다.
+  const saved = await $.store.get(STORE_GMAIL).catch(() => undefined)
+  const remembered = typeof saved === 'string' && candidates.includes(saved) ? saved : ''
 
-  return [...new Set([...found, ...GMAIL_SERVERS])]
+  return [...new Set([wanted, remembered, ...candidates])].filter(server => server !== '')
 }
 
 async function storeList(
@@ -665,12 +717,17 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
     let pageToken = ''
     let isCaughtUp = false
     for (let page = 0; page < SEARCH_PAGES; page += 1) {
-      const data = await callGmail($, 'search_threads', {
-        query,
-        pageSize: SEARCH_PAGE,
-        view: 'THREAD_VIEW_METADATA_ONLY',
-        ...(pageToken === '' ? {} : { pageToken }),
-      })
+      const data = await callGmail(
+        $,
+        'search_threads',
+        {
+          query,
+          pageSize: SEARCH_PAGE,
+          view: 'THREAD_VIEW_METADATA_ONLY',
+          ...(pageToken === '' ? {} : { pageToken }),
+        },
+        settings.gmailServer,
+      )
       const found = toThreads(data)
       threads.push(...found)
       pageToken = isRecord(data) ? str(data.nextPageToken) : ''
@@ -690,7 +747,12 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
     for (const thread of todo) {
       let data: unknown
       try {
-        data = await callGmail($, 'get_thread', { threadId: thread.id, messageFormat: 'PLAIN_TEXT' })
+        data = await callGmail(
+          $,
+          'get_thread',
+          { threadId: thread.id, messageFormat: 'PLAIN_TEXT' },
+          settings.gmailServer,
+        )
       } catch (error) {
         failure = error
         break

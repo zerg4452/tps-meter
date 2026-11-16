@@ -434,6 +434,179 @@ test('도구 목록에서 찾은 Gmail 서버 이름으로 호출한다', async 
   await ui.unmount()
 })
 
+// 앱에 따라 커넥터가 id로 등록되고 도구가 필요할 때만 불려 와, 이름·설명 어디에도 Gmail이 없다.
+const ID_SERVER = '3da8d99b-0000'
+
+function usage(tools: string[]) {
+  return {
+    value: {
+      startedAt: NOW,
+      context: {
+        breakdown: {
+          mcpTools: tools.map(name => ({
+            name,
+            serverName: name.split('__')[1] ?? '',
+            tokens: 10,
+            isLoaded: false,
+          })),
+        },
+      },
+      rateLimits: {},
+      cost: {},
+    },
+  } as never
+}
+
+// 저장된 값을 테스트가 확인할 수 있는 저장소
+function storage(on: On): Map<string, unknown> {
+  const saved = new Map<string, unknown>()
+  mock.clock(on, { now: NOW })
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('store.get', (_, e) => ({ value: structuredClone(saved.get(e.key)) }))
+  on('store.set', (_, e) => {
+    saved.set(e.key, structuredClone(e.value))
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    saved.delete(e.key)
+
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...saved.keys()] }))
+
+  return saved
+}
+
+function answer(on: On, accept: (server: string) => boolean, servers: string[]) {
+  on('mcp.call', (_, e) => {
+    servers.push(e.server)
+    if (!accept(e.server)) throw new Error('unknown server')
+    const data =
+      e.tool === 'search_threads'
+        ? { threads: [{ id: REGISTER.id, messages: [{ id: REGISTER.id }] }] }
+        : { messages: [message(REGISTER)] }
+
+    return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
+  })
+}
+
+test('이름에 Gmail이 없어도 Gmail 커넥터의 도구 구성을 가진 서버를 찾아 쓰고, 그 이름을 기억한다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () =>
+    usage([
+      // 스레드 검색만 있는 다른 서비스는 고르지 않는다.
+      'mcp__forum__search_threads',
+      'mcp__forum__get_thread',
+      `mcp__${ID_SERVER}__search_threads`,
+      `mcp__${ID_SERVER}__get_thread`,
+      `mcp__${ID_SERVER}__list_labels`,
+      `mcp__${ID_SERVER}__create_draft`,
+    ]),
+  )
+  const servers: string[] = []
+  answer(on, server => server === ID_SERVER, servers)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(servers).toEqual([ID_SERVER, ID_SERVER])
+  expect(await ui.find({ type: 'Text', text: /#71060/ })).toBeDefined()
+  expect(saved.get('gmailServer')).toBe(ID_SERVER)
+  await ui.unmount()
+})
+
+// Gmail 커넥터의 도구를 모두 가진 서버의 도구 이름
+function gmailTools(server: string): string[] {
+  return ['search_threads', 'get_thread', 'list_labels', 'create_draft'].map(tool => `mcp__${server}__${tool}`)
+}
+
+test('Gmail 후보가 여럿이면 지난번에 연결된 서버부터 쓴다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.list', () => ({ value: [] }))
+  // 서버 이름에 __가 들어 있어도 마지막 __ 뒤만 도구 이름으로 본다.
+  on('session.usage', () => usage([...gmailTools('first__box'), ...gmailTools(ID_SERVER)]))
+  saved.set('gmailServer', ID_SERVER)
+  const servers: string[] = []
+  answer(on, () => true, servers)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(servers).toEqual([ID_SERVER, ID_SERVER])
+  expect(await ui.find({ type: 'Text', text: /#71060/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('기억해 둔 서버가 지금은 Gmail 후보가 아니면 호출하지 않는다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => usage(['mcp__forum__search_threads', ...gmailTools(ID_SERVER)]))
+  // 예전에 Gmail이던 이름을 지금은 다른 서비스가 쓰고 있다.
+  saved.set('gmailServer', 'forum')
+  const servers: string[] = []
+  answer(on, () => true, servers)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(servers).not.toContain('forum')
+  expect(servers[0]).toBe(ID_SERVER)
+  expect(saved.get('gmailServer')).toBe(ID_SERVER)
+  await ui.unmount()
+})
+
+test('오류를 돌려준 서버는 기억하지 않고 다음 후보로 넘어간다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => usage([...gmailTools('expired'), ...gmailTools(ID_SERVER)]))
+  saved.set('gmailServer', 'expired')
+  const servers: string[] = []
+  on('mcp.call', (_, e) => {
+    servers.push(e.server)
+    if (e.server === 'expired') {
+      return { value: { content: [{ type: 'text', text: 'This connector requires authentication.' }], isError: true } }
+    }
+    const data =
+      e.tool === 'search_threads'
+        ? { threads: [{ id: REGISTER.id, messages: [{ id: REGISTER.id }] }] }
+        : { messages: [message(REGISTER)] }
+
+    return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  // 인증이 끊긴 서버를 한 번 시도한 뒤 정상 서버로 넘어가고, 이후로는 정상 서버만 쓴다.
+  expect(servers).toEqual(['expired', ID_SERVER, ID_SERVER])
+  expect(await ui.find({ type: 'Text', text: /#71060/ })).toBeDefined()
+  expect(saved.get('gmailServer')).toBe(ID_SERVER)
+  await ui.unmount()
+})
+
+test('Gmail 서버를 찾지 못하면 옵션으로 정하는 방법을 안내한다', async ($, on) => {
+  const saved = storage(on)
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => usage(['mcp__forum__search_threads', 'mcp__forum__get_thread']))
+  const servers: string[] = []
+  answer(on, () => false, servers)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  // 메일 검색어를 Gmail이 아닌 서버로 보내지 않는다.
+  expect(servers).toEqual(['claude.ai Gmail', 'Gmail', 'gmail'])
+  expect(await ui.find({ type: 'Text', text: /옵션 gmailServer/ })).toBeDefined()
+  expect(saved.get('gmailServer')).toBeUndefined()
+  await ui.unmount()
+})
+
 test('Gmail이 오류를 돌려주면 패널에 실패를 보인다', async ($, on) => {
   quiet(on)
   on('mcp.call', () => ({

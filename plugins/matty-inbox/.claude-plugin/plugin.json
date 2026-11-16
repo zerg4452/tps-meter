@@ -1,6 +1,6 @@
 {
   "name": "matty-inbox",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Reads 매티 (Matty) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were assigned or mentioned, with a toast when new ones arrive. A weekly report pane gathers the week’s tasks by project for the weekly meeting.",
   "author": {
     "name": "kims"
@@ -42,6 +42,12 @@
       "title": "주간 보고 알림 시각(시)",
       "description": "끝 요일 몇 시에 주간 보고 알림을 띄울지(0~23)",
       "default": 15
+    },
+    "gmailServer": {
+      "type": "string",
+      "title": "Gmail 서버 이름",
+      "description": "Gmail 커넥터를 자동으로 찾지 못할 때만 넣는 MCP 서버 이름(/mcp에 보이는 이름이나 id). 비워 두면 찾아서 쓴다",
+      "default": ""
     }
   }
 }
