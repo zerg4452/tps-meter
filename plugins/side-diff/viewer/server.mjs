@@ -8,6 +8,7 @@ import crypto from 'node:crypto'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,6 +19,10 @@ const MAX_CHANGES = 3000
 const MAX_LOCAL = 300
 const MAX_LOCAL_SCAN = 5000
 const KEEP_ENTRIES = 2000
+// 받을·보낼 커밋 목록, 브랜치 목록, 폴더 목록에서 한 번에 보여 줄 최대 개수
+const MAX_SYNC = 200
+const MAX_BRANCHES = 500
+const MAX_DIRS = 2000
 // 목록용 파일이 없는 내용 파일은 이만큼 지난 뒤에 지운다(기록을 쓰는 도중일 수 있다).
 const ORPHAN_GRACE_MS = 60 * 60 * 1000
 // 화면 설정(localStorage)이 유지되도록 먼저 시도하는 포트. 쓰는 중이면 빈 포트를 받는다.
@@ -59,6 +64,10 @@ function findExe(name) {
 const GIT = findExe('git')
 const HASH = /^[0-9a-f]{7,40}$/i
 const ENTRY_ID = /^\d{13}-[0-9a-f]{8}$/
+// 브랜치는 전체 이름(refs/heads/…, refs/remotes/…)으로만 받는다. 옵션이나 범위 표기로 읽힐 글자는 받지 않는다.
+const REF = /^refs\/(heads|remotes)\/[^\s~^:?*[\\\x00-\x20\x7f]+$/
+// 폴더 찾아보기에서 감추는 Windows 시스템 폴더
+const SKIP_DIRS = new Set(['system volume information', '$recycle.bin', 'config.msi', 'recovery'])
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const STATIC = {
@@ -204,10 +213,8 @@ function clamp(value, min, max, fallback) {
   return Number.isNaN(n) ? fallback : Math.min(max, Math.max(min, n))
 }
 
-async function log(loc, query) {
-  const repo = needRepo(loc)
-  const skip = clamp(query.get('skip'), 0, 1_000_000, 0)
-  const limit = clamp(query.get('limit'), 1, 200, 50)
+// revs(커밋 해시, ^해시)에 해당하는 커밋을 최근 순으로 준다. revs가 비면 현재 브랜치(HEAD)다.
+async function logRows(repo, revs, scope, skip, limit) {
   const format = `${['%H', '%h', '%an', '%at', '%s', '%D'].join('%x1f')}%x1e`
   let out = ''
   try {
@@ -218,11 +225,13 @@ async function log(loc, query) {
       `--skip=${skip}`,
       '-n',
       String(limit + 1),
+      ...revs,
       '--',
-      loc.scope === '' ? '.' : loc.scope,
+      scope === '' ? '.' : scope,
     ])
   } catch {
-    // 커밋이 없는 저장소
+    // 커밋이 아직 없는 저장소는 빈 목록이다. 그 밖의 실패를 "커밋 0개"로 보이면 안 되므로 오류로 알린다.
+    if (revs.length > 0 || (await hasHead(repo))) throw new HttpError(500, '커밋 이력을 읽지 못했습니다. 새로고침해 주세요.')
   }
   const commits = out
     .split('\x1e')
@@ -238,6 +247,170 @@ async function log(loc, query) {
     }))
 
   return { commits: commits.slice(0, limit), hasMore: commits.length > limit }
+}
+
+async function hasHead(repo) {
+  try {
+    await gitText(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+function needRef(value) {
+  if (typeof value !== 'string' || !REF.test(value) || value.includes('..') || value.includes('@{')) {
+    throw new HttpError(400, '브랜치 이름이 올바르지 않습니다.')
+  }
+
+  return value
+}
+
+// 브랜치가 가리키는 커밋의 해시. git에는 이름 대신 이 해시를 넘긴다.
+async function hashOf(repo, ref) {
+  let hash = ''
+  try {
+    hash = (await gitText(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).trim()
+  } catch {
+    // 아래에서 없는 브랜치로 처리한다
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new HttpError(404, '브랜치를 찾을 수 없습니다. 새로고침해 주세요.')
+
+  return hash
+}
+
+// 지금 체크아웃된 브랜치의 전체 이름. 브랜치가 아닌 커밋을 보고 있으면(detached HEAD) null이다.
+async function currentRef(repo) {
+  try {
+    const ref = (await gitText(repo, ['symbolic-ref', '--quiet', 'HEAD'])).trim()
+
+    return REF.test(ref) ? ref : null
+  } catch {
+    return null
+  }
+}
+
+async function log(loc, query) {
+  const repo = needRepo(loc)
+  const skip = clamp(query.get('skip'), 0, 1_000_000, 0)
+  const limit = clamp(query.get('limit'), 1, 200, 50)
+  const ref = query.get('ref')
+  const revs = ref ? [await hashOf(repo, needRef(ref))] : []
+
+  return logRows(repo, revs, loc.scope, skip, limit)
+}
+
+async function branches(loc) {
+  const repo = needRepo(loc)
+  const format = ['%(refname)', '%(refname:short)', '%(upstream:short)'].join('%1f')
+  const out = await gitText(repo, ['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/remotes'])
+  const list = out
+    .split('\n')
+    .map(row => row.split('\x1f'))
+    // origin/HEAD는 원격의 기본 브랜치를 가리키는 별칭이라 뺀다.
+    .filter(cols => cols.length >= 3 && REF.test(cols[0]) && !/^refs\/remotes\/[^/]+\/HEAD$/.test(cols[0]))
+    .map(([ref, name, upstream]) => ({ ref, name, kind: ref.startsWith('refs/heads/') ? 'local' : 'remote', upstream }))
+
+  return { current: await currentRef(repo), branches: list.slice(0, MAX_BRANCHES), total: list.length }
+}
+
+// 마지막으로 fetch(pull 포함)한 시각. 한 번도 하지 않았으면 null이다.
+async function fetchedAt(repo) {
+  try {
+    const dir = (await gitText(repo, ['rev-parse', '--absolute-git-dir'])).trim()
+
+    return (await fs.stat(path.join(dir, 'FETCH_HEAD'))).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+// 브랜치와 그 업스트림(연결된 원격 브랜치) 사이의 받을 커밋·보낼 커밋.
+// 원격에 접속하지 않고, 마지막 fetch 때 받아 둔 정보만 읽는다.
+async function sync(loc, query) {
+  const repo = needRepo(loc)
+  const given = query.get('ref')
+  const ref = given ? needRef(given) : await currentRef(repo)
+  const empty = { commits: [], hasMore: false }
+  const none = { ref, upstream: null, isGone: false, fetchedAt: await fetchedAt(repo), incoming: empty, outgoing: empty }
+  if (ref === null || !ref.startsWith('refs/heads/')) return none
+  let up = ''
+  try {
+    up = (await gitText(repo, ['for-each-ref', '--format=%(upstream)', ref])).split('\n')[0].trim()
+  } catch {
+    // 업스트림을 읽지 못하면 없는 것으로 본다
+  }
+  if (!REF.test(up)) return none
+  const upstream = up.replace(/^refs\/(heads|remotes)\//, '')
+  let mine
+  let theirs
+  try {
+    mine = await hashOf(repo, ref)
+    theirs = await hashOf(repo, up)
+  } catch {
+    // 원격 브랜치가 지워졌거나 아직 커밋이 없는 브랜치
+    return { ...none, upstream, isGone: true }
+  }
+
+  return {
+    ...none,
+    upstream,
+    incoming: await logRows(repo, [theirs, `^${mine}`], loc.scope, 0, MAX_SYNC),
+    outgoing: await logRows(repo, [mine, `^${theirs}`], loc.scope, 0, MAX_SYNC),
+  }
+}
+
+async function drives() {
+  const found = await Promise.all(
+    [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(async letter => {
+      try {
+        await fs.stat(`${letter}:\\`)
+
+        return `${letter}:\\`
+      } catch {
+        return null
+      }
+    }),
+  )
+
+  return found.filter(Boolean)
+}
+
+// 찾아보기 창에 보여 줄 하위 폴더 목록. 폴더 이름만 주고 파일은 읽지 않는다.
+async function dirs(root, query) {
+  const isWindows = process.platform === 'win32'
+  const base = { root, home: os.homedir(), hasDrives: isWindows }
+  let raw = (query.get('dir') ?? '').trim()
+  if (raw === '') {
+    if (isWindows) {
+      const entries = (await drives()).map(drive => ({ name: drive, path: drive }))
+
+      return { ...base, dir: '', parent: null, entries, total: entries.length }
+    }
+    raw = '/'
+  }
+  if (raw.includes('\0')) throw new HttpError(400, '경로에 쓸 수 없는 문자가 있습니다.')
+  if (/^[\\/]{2}/.test(raw)) throw new HttpError(400, '네트워크 경로는 지원하지 않습니다.')
+  if (!path.isAbsolute(raw)) throw new HttpError(400, '전체 경로가 필요합니다.')
+  let abs = path.resolve(raw)
+  let names
+  try {
+    if (!(await fs.stat(abs)).isDirectory()) abs = path.dirname(abs)
+    names = await fs.readdir(abs, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new HttpError(404, `경로를 찾을 수 없습니다: ${abs}`)
+    throw new HttpError(403, `폴더를 열 수 없습니다: ${abs}`)
+  }
+  const entries = names
+    .filter(one => one.isDirectory() && !SKIP_DIRS.has(one.name.toLowerCase()))
+    .map(one => ({ name: one.name, path: path.join(abs, one.name) }))
+    .sort((x, y) => x.name.localeCompare(y.name))
+  const up = path.dirname(abs)
+  // 드라이브 맨 위에서 한 번 더 올라가면 드라이브 목록이다.
+  const parent = up !== abs ? up : isWindows ? '' : null
+
+  return { ...base, dir: abs, parent, entries: entries.slice(0, MAX_DIRS), total: entries.length }
 }
 
 function needHash(value) {
@@ -527,10 +700,13 @@ async function serve(options) {
     const query = url.searchParams
     const name = url.pathname.slice('/api/'.length)
     if (name === 'local-diff') return send(res, 200, await localDiff(history, query))
+    if (name === 'dirs') return send(res, 200, await dirs(root, query))
     const loc = await locate(root, query.get('path'))
     if (name === 'info') return send(res, 200, await info(root, loc))
     if (name === 'changes') return send(res, 200, await changes(loc))
     if (name === 'log') return send(res, 200, await log(loc, query))
+    if (name === 'branches') return send(res, 200, await branches(loc))
+    if (name === 'sync') return send(res, 200, await sync(loc, query))
     if (name === 'commit') return send(res, 200, await commit(loc, query))
     if (name === 'file-diff') return send(res, 200, await fileDiff(loc, query))
     if (name === 'local') return send(res, 200, await localList(history, loc))

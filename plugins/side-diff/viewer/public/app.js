@@ -85,6 +85,11 @@ const state = {
   hasMore: false,
   commitHash: null,
   commit: null,
+  // 깃 이력 탭: 브랜치 목록, 보고 있는 브랜치(빈 값이면 현재 브랜치), 받을·보낼 커밋, 목록에 보일 종류
+  branches: null,
+  ref: '',
+  sync: null,
+  logMode: 'all',
   local: null,
   selected: null,
   ignoreSpace: stored('side-diff.ignoreSpace', false) === true,
@@ -318,9 +323,100 @@ function commitRow(item) {
   )
 }
 
+function pickBranch(ref) {
+  state.ref = ref === state.branches?.current ? '' : ref
+  Object.assign(state, { commits: null, commit: null, commitHash: null, sync: null, logMode: 'all' })
+  draw()
+  void loadLog()
+}
+
+function branchSelect() {
+  const data = state.branches
+  if (data === null || data.error) return el('span', { class: 'text', text: '깃 이력' })
+  const option = one => el('option', { value: one.ref, text: one.ref === data.current ? one.name + ' (현재)' : one.name })
+  const group = (label, kind) => {
+    const list = data.branches.filter(one => one.kind === kind)
+
+    return list.length > 0 && el('optgroup', { label }, ...list.map(option))
+  }
+  const node = el(
+    'select',
+    { class: 'branch', 'aria-label': '이력을 볼 브랜치', title: '이력을 볼 브랜치 (체크아웃은 바뀌지 않습니다)', on: { change: event => pickBranch(event.target.value) } },
+    data.current === null && el('option', { value: '', text: '(브랜치 아님: 분리된 HEAD)' }),
+    group('로컬 브랜치', 'local'),
+    group('원격 브랜치', 'remote'),
+  )
+  node.value = state.ref || data.current || ''
+
+  return node
+}
+
+function countText(list) {
+  return String(list.commits.length) + (list.hasMore ? '+' : '')
+}
+
+function syncNote(sync) {
+  if (sync === null) return '받을·보낼 커밋을 확인하는 중…'
+  if (sync.error) return sync.error
+  if (sync.upstream === null) return '연결된 원격 브랜치(업스트림)가 없어 받을·보낼 커밋을 알 수 없습니다.'
+  if (sync.isGone) return '연결된 원격 브랜치 ' + sync.upstream + '를 찾을 수 없습니다.'
+  const fetched = sync.fetchedAt === null ? 'fetch 기록 없음' : '마지막 fetch ' + whenText(sync.fetchedAt)
+
+  return sync.upstream + ' 기준 · ' + fetched + ' (이 창은 fetch하지 않습니다)'
+}
+
+// 받을·보낼 커밋을 볼 수 있는 상태인지
+function hasSync() {
+  const sync = state.sync
+
+  return sync !== null && !sync.error && sync.upstream !== null && !sync.isGone
+}
+
+function logTop() {
+  const sync = state.sync
+  const isReady = hasSync()
+  const mode = isReady ? state.logMode : 'all'
+  const button = (name, text, title) =>
+    el('button', {
+      type: 'button',
+      text,
+      title,
+      'aria-pressed': String(mode === name),
+      ...(name !== 'all' && !isReady ? { disabled: '' } : {}),
+      on: {
+        click: () => {
+          state.logMode = name
+          draw()
+        },
+      },
+    })
+
+  return [
+    el(
+      'div',
+      { class: 'list-head' },
+      branchSelect(),
+      el('span', { class: 'buttons' }, el('button', { type: 'button', text: '새로고침', on: { click: () => void loadLog() } })),
+    ),
+    el(
+      'div',
+      { class: 'modes' },
+      button('all', '이력', '이 브랜치의 커밋 전체'),
+      button('incoming', '↓ 받을 ' + (isReady ? countText(sync.incoming) : '-'), '받을 커밋: 원격 브랜치에만 있는 커밋 (pull하면 들어옵니다)'),
+      button('outgoing', '↑ 보낼 ' + (isReady ? countText(sync.outgoing) : '-'), '보낼 커밋: 아직 push하지 않은 커밋'),
+    ),
+    el('div', { class: 'sync-note', text: syncNote(sync) }),
+  ]
+}
+
 function logView() {
-  if (state.commits === null) return [note('불러오는 중…')]
-  if (state.commits.error) return [head('깃 이력', loadLog), note(state.commits.error)]
+  const top = logTop()
+  if (state.commits === null) return [...top, note('불러오는 중…')]
+  if (state.commits.error) return [...top, note(state.commits.error)]
+  const mode = hasSync() ? state.logMode : 'all'
+  const shown = mode === 'all' ? { commits: state.commits, hasMore: state.hasMore } : state.sync[mode]
+  const none =
+    mode === 'incoming' ? '받을 커밋이 없습니다.' : mode === 'outgoing' ? '보낼 커밋이 없습니다.' : '이 경로의 커밋이 없습니다.'
   const detail = state.commit
   const files =
     state.commitHash === null
@@ -333,7 +429,7 @@ function logView() {
               detail.files.length === 0 && note('이 경로에서 바뀐 파일이 없습니다.'),
               ...fileRows(
                 detail.files,
-                item => `c:${detail.hash}:${item.file}`,
+                item => 'c:' + detail.hash + ':' + item.file,
                 item => showCommitFile(detail.hash, item),
                 detail.hash,
               ),
@@ -341,16 +437,19 @@ function logView() {
   const title =
     detail === null || detail.error
       ? '커밋의 변경 파일'
-      : `${detail.hash.slice(0, 7)} · 변경 파일 ${detail.total}개${detail.isMerge ? ' (병합 커밋, 첫 번째 부모 대비)' : ''}`
+      : detail.hash.slice(0, 7) + ' · 변경 파일 ' + detail.total + '개' + (detail.isMerge ? ' (병합 커밋, 첫 번째 부모 대비)' : '')
 
   return [
-    head(`커밋 ${state.commits.length}개${state.hasMore ? '+' : ''}`, loadLog),
+    ...top,
     el(
       'div',
       { class: 'scroll half' },
-      state.commits.length === 0 && note('이 경로의 커밋이 없습니다.'),
-      ...state.commits.map(commitRow),
-      state.hasMore && el('button', { type: 'button', class: 'more', text: '더 보기', on: { click: () => void moreLog() } }),
+      shown.commits.length === 0 && note(none),
+      ...shown.commits.map(commitRow),
+      mode === 'all' &&
+        shown.hasMore &&
+        el('button', { type: 'button', class: 'more', text: '더 보기', on: { click: () => void moreLog() } }),
+      mode !== 'all' && shown.hasMore && note('처음 ' + shown.commits.length + '개만 표시했습니다.'),
     ),
     head(title, undefined, true),
     detail !== null && !detail.error && el('div', { class: 'commit-message', text: detail.message }),
@@ -457,10 +556,29 @@ async function loadChanges() {
   }
 }
 
+// 브랜치를 바꾸거나 새로고침이 겹치면 마지막 요청의 응답만 쓴다.
+let logSeq = 0
+
 async function loadLog() {
-  await load(
-    () => api('log', { limit: PAGE }),
+  const seq = ++logSeq
+  const ref = state.ref
+  const query = ref === '' ? {} : { ref }
+  void load(
+    () => api('branches'),
     result => {
+      if (seq === logSeq) state.branches = result
+    },
+  )
+  void load(
+    () => api('sync', query),
+    result => {
+      if (seq === logSeq) state.sync = result
+    },
+  )
+  await load(
+    () => api('log', { limit: PAGE, ...query }),
+    result => {
+      if (seq !== logSeq) return
       state.commits = result.error ? result : result.commits
       state.hasMore = result.hasMore === true
     },
@@ -469,10 +587,12 @@ async function loadLog() {
 
 async function moreLog() {
   const have = state.commits
+  const ref = state.ref
+  const seq = logSeq
   await load(
-    () => api('log', { limit: PAGE, skip: have.length }),
+    () => api('log', { limit: PAGE, skip: have.length, ...(ref === '' ? {} : { ref }) }),
     result => {
-      if (result.error) return
+      if (result.error || seq !== logSeq || state.commits !== have) return
       state.commits = [...have, ...result.commits]
       state.hasMore = result.hasMore === true
     },
@@ -520,6 +640,8 @@ async function applyPath(value) {
   state.path = value
   state.gen++
   Object.assign(state, { info: null, changes: null, commits: null, commit: null, commitHash: null, local: null, selected: null })
+  Object.assign(state, { branches: null, ref: '', sync: null, logMode: 'all' })
+  logSeq++
   draw()
   showMessage('왼쪽 목록에서 파일을 선택하세요.')
   const gen = state.gen
@@ -547,11 +669,143 @@ async function applyPath(value) {
     byId('repo').textContent = ''
   }
   draw()
+  drawMarks()
   loadTab()
 }
 
 function drawRecent(list) {
   byId('recent').replaceChildren(...list.map(value => el('option', { value })))
+}
+
+// ---------------------------------------------------------------- 바로가기
+
+const MAX_MARKS = 50
+
+function marks() {
+  const list = stored('side-diff.marks', [])
+
+  return Array.isArray(list) ? list.filter(one => typeof one === 'string' && one !== '') : []
+}
+
+function showMarks(isOpen) {
+  byId('marks').hidden = !isOpen
+  byId('marks-toggle').setAttribute('aria-expanded', String(isOpen))
+}
+
+function drawMarks() {
+  const list = marks()
+  // 적용된 경로(서버가 확인한 전체 경로)만 저장한다.
+  const current = state.info?.abs
+  const isSaved = current !== undefined && list.includes(current)
+  const star = byId('mark')
+  star.textContent = isSaved ? '★' : '☆'
+  star.disabled = current === undefined
+  star.title = isSaved ? '바로가기에서 빼기' : '지금 경로를 바로가기에 저장'
+  star.setAttribute('aria-pressed', String(isSaved))
+  star.setAttribute('aria-label', star.title)
+  byId('marks').replaceChildren(
+    ...(list.length === 0
+      ? [note('저장한 바로가기가 없습니다.\n경로 옆 ☆를 누르면 지금 경로가 저장됩니다.')]
+      : list.map(value =>
+          el(
+            'div',
+            { class: 'mark-row' },
+            el(
+              'button',
+              {
+                type: 'button',
+                class: `row${value === current ? ' selected' : ''}`,
+                title: value,
+                on: {
+                  click: () => {
+                    showMarks(false)
+                    void applyPath(value)
+                  },
+                },
+              },
+              el('span', { class: 'name', text: folderName(value) }),
+              el('span', { class: 'dir', text: value }),
+            ),
+            el('button', {
+              type: 'button',
+              class: 'remove',
+              text: '×',
+              title: '바로가기에서 삭제',
+              'aria-label': `${value} 바로가기 삭제`,
+              on: {
+                click: () => {
+                  store('side-diff.marks', marks().filter(one => one !== value))
+                  drawMarks()
+                },
+              },
+            }),
+          ),
+        )),
+  )
+}
+
+function toggleMark() {
+  const current = state.info?.abs
+  if (current === undefined) return
+  const list = marks()
+  store('side-diff.marks', list.includes(current) ? list.filter(one => one !== current) : [current, ...list].slice(0, MAX_MARKS))
+  drawMarks()
+}
+
+// ---------------------------------------------------------------- 폴더 찾아보기
+
+const browser = { data: null, seq: 0 }
+
+async function browse(dir) {
+  const seq = ++browser.seq
+  const list = byId('browser-list')
+  list.replaceChildren(note('불러오는 중…'))
+  let data
+  try {
+    data = await api('dirs', { dir })
+  } catch (error) {
+    if (seq !== browser.seq) return
+    // 처음 열 폴더를 읽지 못하면 맨 위 목록에서 시작한다.
+    if (browser.data === null && dir !== '') return browse('')
+    list.replaceChildren(note(error.message))
+    return
+  }
+  if (seq !== browser.seq) return
+  browser.data = data
+  byId('browser-dir').textContent = data.dir === '' ? '드라이브 목록' : data.dir
+  byId('browser-dir').title = data.dir
+  byId('browser-up').disabled = data.parent === null
+  byId('browser-pick').disabled = data.dir === ''
+  const quick = (text, target) => el('button', { type: 'button', text, title: target, on: { click: () => void browse(target) } })
+  byId('browser-quick').replaceChildren(
+    quick('세션 폴더', data.root),
+    quick('홈', data.home),
+    ...(data.hasDrives ? [quick('드라이브', '')] : []),
+  )
+  const more = data.total > data.entries.length ? note(`처음 ${data.entries.length}개만 표시했습니다.`) : null
+  list.replaceChildren(
+    ...(data.entries.length === 0
+      ? [note('하위 폴더가 없습니다.')]
+      : data.entries.map(one =>
+          el(
+            'button',
+            { type: 'button', class: 'row folder', title: one.path, on: { click: () => void browse(one.path) } },
+            el('span', { class: 'caret', text: '▸' }),
+            el('span', { class: 'name', text: one.name }),
+          ),
+        )),
+    ...(more === null ? [] : [more]),
+  )
+  list.scrollTop = 0
+}
+
+function openBrowser() {
+  browser.data = null
+  byId('browser-dir').textContent = ''
+  byId('browser-quick').replaceChildren()
+  byId('browser-up').disabled = byId('browser-pick').disabled = true
+  byId('browser').showModal()
+  void browse(state.info?.abs ?? '')
 }
 
 // ---------------------------------------------------------------- 좌우 비교
@@ -1013,11 +1267,36 @@ function wire() {
     toggle.setAttribute('aria-expanded', String(isOpen))
   }
   toggle.addEventListener('click', () => showPanel(panel.hidden))
+  const marksPanel = byId('marks')
+  const marksToggle = byId('marks-toggle')
+  marksToggle.addEventListener('click', () => showMarks(marksPanel.hidden))
+  byId('mark').addEventListener('click', toggleMark)
   document.addEventListener('pointerdown', event => {
     if (!panel.hidden && !panel.contains(event.target) && event.target !== toggle) showPanel(false)
+    if (!marksPanel.hidden && !marksPanel.contains(event.target) && event.target !== marksToggle) showMarks(false)
   })
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') showPanel(false)
+    if (event.key !== 'Escape') return
+    showPanel(false)
+    showMarks(false)
+  })
+
+  // 폴더 찾아보기 창
+  const dialog = byId('browser')
+  byId('browse').addEventListener('click', openBrowser)
+  byId('browser-up').addEventListener('click', () => {
+    if (browser.data !== null && browser.data.parent !== null) void browse(browser.data.parent)
+  })
+  byId('browser-cancel').addEventListener('click', () => dialog.close())
+  byId('browser-pick').addEventListener('click', () => {
+    const dir = browser.data?.dir
+    if (!dir) return
+    dialog.close()
+    void applyPath(dir)
+  })
+  // 창 바깥(어두운 부분)을 누르면 닫는다.
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close()
   })
   byId('set-font').addEventListener('change', event => changeSettings({ font: event.target.value }))
   byId('set-size').addEventListener('change', event => changeSettings({ size: event.target.value }))
@@ -1083,5 +1362,6 @@ function wire() {
 }
 
 wire()
+drawMarks()
 drawRecent(stored('side-diff.recent', []))
 void applyPath(state.path)

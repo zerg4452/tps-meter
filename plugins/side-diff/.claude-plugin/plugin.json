@@ -1,6 +1,6 @@
 {
   "name": "side-diff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lists the files changed since the last commit in a side pane and opens them in a separate IntelliJ-style side-by-side diff window (before on the left, after on the right), with git history by commit and a local history of the edits Claude made.",
   "author": {
     "name": "kims"
