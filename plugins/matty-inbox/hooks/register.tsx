@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, McpToolResult, Register, RenderSurface } from 'claude-code'
 
-import type { FetchStatus, MailKind, MattyMail, WeeklyRange } from '../types'
+import type { FetchStatus, MailKind, MailRole, MattyMail, WeeklyRange } from '../types'
 
 const PANE = 'matty-inbox'
 const TITLE = '매티 알림'
@@ -27,13 +27,15 @@ const FOLDED_SHOWN = 5
 const BLINK_MS = 800
 const DAY_MS = 86_400_000
 // 분류 규칙이 바뀌면 올린다. 저장된 캐시의 버전이나 이름 설정이 다르면 캐시를 버리고 다시 읽는다.
-const PARSER_VERSION = 3
+const PARSER_VERSION = 4
 
 // 세션이 바뀌어도 남겨 둘 값. 메일 요약은 다음 세션에서 본문을 다시 읽지 않도록 캐시로 쓴다.
-const STORE_MAILS = 'mails'
+// 키에 분류 규칙 버전을 붙인다. 업데이트 뒤에도 켜져 있는 예전 버전 세션이 같은 키에 쓰면,
+// 예전 규칙으로 버린 메일의 id가 처리한 것으로 남아 새 버전이 그 메일을 읽지 않게 된다.
+const STORE_MAILS = `mails-${PARSER_VERSION}`
 // 본문을 읽어 처리한 메시지 id(화면 캐시에서 빠진 메일도 다시 읽지 않도록 따로 둔다)
-const STORE_PROCESSED = 'processed'
-const STORE_META = 'meta'
+const STORE_PROCESSED = `processed-${PARSER_VERSION}`
+const STORE_META = `meta-${PARSER_VERSION}`
 const STORE_CHECKED = 'checked'
 const STORE_PANE = 'paneOpen'
 // 주간 보고 탭에서 직접 바꾼 기간(요일). 없으면 설정의 기본 기간을 쓴다.
@@ -49,7 +51,7 @@ const WEEKLY_BACK = 4
 // 월요일이 1, 일요일이 7
 const DAY_NAMES = ['월', '화', '수', '목', '금', '토', '일'] as const
 
-const mails = atom({ plugin: 'matty-inbox', key: 'mails' } as const, [], { shape: 'mails-3' })
+const mails = atom({ plugin: 'matty-inbox', key: 'mails' } as const, [], { shape: 'mails-4' })
 // 이 세션이 처음 메일을 가져온 시각. 그 뒤에 온 메일만 토스트로 알린다.
 const baseline = atom({ plugin: 'matty-inbox', key: 'baseline' } as const, 0)
 // 아직 매티 알림 탭에서 보지 않은 새 알림 건수. 0이 아니면 깜빡인다.
@@ -74,37 +76,44 @@ const weeklyCustom = atom({ plugin: 'matty-inbox', key: 'weeklyCustom' } as cons
 // 0이면 이번 주, -1이면 지난주
 const weeklyOffset = atom({ plugin: 'matty-inbox', key: 'weeklyOffset' } as const, 0)
 
-// 매티 TaskURL만 연다. 메일 본문에 있는 다른 주소는 열지 않는다.
-const TASK_URL = /https?:\/\/easymedia\.matty\.works(?::\d+)?\/Task\/Go\/(\d+)/i
+// 매티 Task 주소만 연다. 메일 본문에 있는 다른 주소는 열지 않는다.
+//   메일의 바로가기  https://tty.easymedia.me/project/<프로젝트ID>/kanban/task/<작업ID>[?comment=<댓글ID>]
+//   My 칸반보드      https://tty.easymedia.me/project/my-kanban/<프로젝트ID>/task/<작업ID>
+const TASK_URL =
+  /https:\/\/tty\.easymedia\.me\/project\/(?:(\d+)\/kanban|my-kanban\/(\d+))\/task\/(\d+)(?:\?comment=\d+)?/i
+// 주소 전체가 Task 주소인지 볼 때 쓴다(바로가기 줄의 주소, 브라우저로 넘기기 직전의 주소).
+const TASK_LINK = new RegExp(`^${TASK_URL.source}$`, 'i')
 const GMAIL_URL = /^https:\/\/mail\.google\.com\//
-// 매티 메일 제목 형식(2026-11 Gmail에서 확인):
-//   등록 [작업등록] [[2026] 프로젝트] <작업명> 작업이 업데이트되었습니다.
-//   완료 [작업완료] [[2026] 프로젝트] 홍길동님이 <작업명> 작업을 완료하였습니다.
-//   댓글 [[2026] 프로젝트:<작업명>] <댓글 앞부분>
-// 본문은 From: 이름 (메일), TaskURL : <주소> 다음에 작업명·요청 내용 또는 댓글이 온다.
-const DONE_SUBJECT = /^\s*\[(작업완료|태스크종료|작업종료)\]/
-const REGISTER_SUBJECT = /^\s*\[작업등록\]/
-const REGISTER_TITLE = /^\s*\[작업등록\]\s*\[(\[\d{4}\][^\]]*)\]\s*(.+?)\s*작업이\s*\S+되었습니다\.?\s*$/
-const DONE_TITLE = /^\s*\[(?:작업완료|태스크종료|작업종료)\]\s*\[(\[\d{4}\][^\]]*)\]\s*.*?님이\s+(.+?)\s*작업을\s*\S+하였습니다\.?\s*$/
-const COMMENT_INNER = /^(\[\d{4}\][^:]*?)\s*:\s*(.+)$/
+// 매티 알림 메일 형식(2026-12 리뉴얼 후 Gmail에서 확인). 제목은 모두 [메티]로 시작한다.
+//   한 건   [메티] 홍길동님이 회원님을 참여자로 추가했습니다 / 담당자로 지정했습니다 / 언급했습니다
+//   여러 건 [메티] 새 알림 N건 (한 통에 서로 다른 작업의 알림이 섞인다)
+// 본문은 알림 항목의 목록이고, 항목마다 세 줄이다.
+//   * *홍길동님이 회원님을 참여자로 추가했습니다*   머리말
+//   <작업명>  또는  [<작업명>] <댓글 앞부분>        배정이면 작업명, 멘션이면 대괄호 안이 작업명
+//   [바로가기](<Task 주소>)
+// 분류는 머리말로 한다. 댓글 앞부분은 …로 잘려서 @내이름이 본문에 없을 수 있다.
+const HEADLINE = /^(.+?)님이\s*회원님을\s*(.+)$/
+const PARTICIPANT_ACTION = /참여자로\s*추가/
+const ASSIGNEE_ACTION = /담당자로\s*지정/
+const MENTION_ACTION = /언급/
 // 작업명 끝의 _MMDD는 매티에서 작업을 등록한 날짜다.
 const TITLE_DATE = /_(\d{2})(\d{2})\s*$/
+// 작업명 앞의 [고객사]. 앞에 🚨, ★급건★ 같은 표시가 붙기도 한다.
+const TITLE_CLIENT = /^[^[\]]{0,12}\[([^\]]+)\]/
 
 const KIND_LABEL: Record<MailKind, string> = {
-  register: '등록',
+  register: '배정',
   mention: '멘션',
-  comment: '댓글',
-  done: '완료',
-  other: '메일',
+  other: '알림',
 }
 const KIND_COLOR: Record<MailKind, string> = {
   register: 'suggestion',
   mention: 'warning',
-  comment: 'subtle',
-  done: 'success',
   other: 'subtle',
 }
-const UPDATE_LABEL = '작업자 지정·업데이트'
+const ROLE_LABEL: Record<MailRole, string> = { participant: '참여자 추가', assignee: '담당자 지정' }
+const NEW_LABEL = '신규 등록'
+const UPDATE_LABEL = '기존 작업 배정'
 
 type Settings = {
   myName: string
@@ -117,21 +126,21 @@ type Settings = {
   gmailServer: string
 }
 
-// new: 처음 등록된 작업, mine: 기존 작업에 지정되었거나 나를 멘션, comments: 그 밖의 댓글만 있는 작업
-type Section = 'new' | 'mine' | 'comments'
+// new: 처음 등록된 작업, mine: 기존 작업에 배정되었거나 나를 멘션, others: 그 밖의 알림만 있는 작업
+type Section = 'new' | 'mine' | 'others'
 
 type Task = {
   taskNo: string
   title: string
-  project?: string
-  // 최신순
+  // 최신순. 알림 항목 하나가 한 건이다(메일 한 통에 여러 건이 들어 있을 수 있다).
   mails: MattyMail[]
-  // 섹션을 정한 메일. 내 일과 관련된 메일(등록·멘션) 중 가장 최근 것, 없으면 가장 최근 메일
+  // 섹션을 정한 알림. 내 일과 관련된 알림(배정·멘션) 중 가장 최근 것, 없으면 가장 최근 알림
   lead: MattyMail
   leadLabel: string
+  // 예전에 등록된 작업에 배정된 것
+  isUpdate: boolean
   section: Section
   lastAt: number
-  isDone: boolean
   isUnread: boolean
 }
 
@@ -275,89 +284,118 @@ function lines(body: string): string[] {
     .filter(line => line !== '')
 }
 
-function stripTags(subject: string): string {
-  return subject.replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()
+// 알림 항목 하나: 머리말, 그 아래 글(작업명 또는 [작업명] 댓글), Task 주소
+type Item = { headline: string; text: string; taskNo: string; projectId: string; taskUrl: string }
+
+// 굵은 글씨로 된 목록 줄(* *머리말*)
+const HEADLINE_ROW = /^[*•-]\s*\*.+\*$/
+// 주소만 있는 줄: [바로가기](주소). 평문 변환이 달라져도 읽도록 '바로가기: 주소', '바로가기 <주소>'도 받는다.
+const LINK_ROW = /^(?:\[[^\]]*\]\(\s*|바로가기\s*[:：]?\s*<?)(https?:\/\/[^\s)>]+)[)>]?$/
+
+// 본문을 바로가기 줄마다 끊는다. 바로가기 앞에 쌓인 줄에서 머리말과 그 아래 글을 얻는다.
+// 댓글 글 안에 든 Task 주소는 항목의 끝이 아니므로, 주소만 있는 줄에서만 끊는다.
+// 바로가기가 Task 주소가 아닌 항목(결재 알림 등)과 로그인 인증 코드 메일은 Task 알림이 아니므로 버린다.
+function splitItems(rows: string[]): Item[] {
+  const items: Item[] = []
+  let pending: string[] = []
+  for (const row of rows) {
+    const link = LINK_ROW.exec(row)
+    if (link === null) {
+      pending.push(row)
+      continue
+    }
+    const url = TASK_LINK.exec(link[1] ?? '')
+    if (url === null) {
+      // 다른 주소로 가는 항목이 끝난 것이므로 그 줄들은 다음 항목에 섞지 않는다.
+      pending = []
+      continue
+    }
+    // 머리말은 쌓인 줄 가운데 마지막 굵은 목록 줄이고, 없으면 첫 줄이다.
+    let start = 0
+    for (let at = pending.length - 1; at >= 0; at -= 1) {
+      if (HEADLINE_ROW.test(pending[at] ?? '')) {
+        start = at
+        break
+      }
+    }
+    const [first = '', ...rest] = pending.slice(start)
+    pending = []
+    const taskNo = url[3]
+    if (taskNo === undefined) continue
+    items.push({
+      // 목록 표시(*, -)와 굵은 글씨 표시(*…*)를 뗀다.
+      headline: first.replace(/^[\s*•-]+/, '').replace(/[\s*]+$/, ''),
+      text: rest.join(' ').trim(),
+      taskNo,
+      projectId: url[1] ?? url[2] ?? '',
+      taskUrl: url[0],
+    })
+  }
+
+  return items
 }
 
-function findTaskNo(subject: string, body: string): { taskNo?: string; taskUrl?: string } {
-  const url = TASK_URL.exec(body) ?? TASK_URL.exec(subject)
-  if (url !== null) return { taskNo: url[1], taskUrl: url[0] }
-  const loose = /Task\s*(?:No\.?|번호)?\s*[#:]?\s*(\d{5,})/i.exec(`${subject}\n${body}`)
-
-  return loose === null ? {} : { taskNo: loose[1] }
-}
-
-// TaskURL 줄 다음부터가 작업명·요청 내용 또는 댓글이다.
-function contentRows(rows: string[]): string[] {
-  const at = rows.findIndex(line => TASK_URL.test(line))
-
-  return at < 0 ? rows.filter(line => !/^From\s*:/i.test(line)) : rows.slice(at + 1)
-}
-
-// 작업명은 자르지 않은 채로 돌려준다. 끝의 _MMDD 날짜를 판단한 뒤에 화면용으로 줄인다.
-type Parsed = { kind: MailKind; title: string; project?: string; excerpt: string }
-
-// 댓글 제목 [[2026] 프로젝트:<작업명>] <댓글>에서 바깥 대괄호를 깊이로 찾아 작업명에 든 대괄호도 살린다.
-function splitComment(subject: string): { project: string; title: string } | undefined {
-  const text = subject.trimStart()
-  if (!text.startsWith('[[')) return undefined
+// 멘션 글 [<작업명>] <댓글>에서 바깥 대괄호를 깊이로 찾아 작업명에 든 대괄호도 살린다.
+function splitMention(text: string): { title: string; comment: string } | undefined {
+  if (!text.startsWith('[')) return undefined
   let depth = 0
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at]
     if (char === '[') depth += 1
     else if (char === ']') depth -= 1
     if (depth !== 0) continue
-    const match = COMMENT_INNER.exec(text.slice(1, at))
-    const project = match?.[1]?.trim() ?? ''
-    const title = match?.[2]?.trim() ?? ''
+    const title = text.slice(1, at).trim()
 
-    return project !== '' && title !== '' ? { project, title } : undefined
+    return title === '' ? undefined : { title, comment: text.slice(at + 1).trim() }
   }
 
   return undefined
 }
 
-function parseMail(subject: string, rows: string[], name: string): Parsed {
-  const content = contentRows(rows)
-  const first = content[0] ?? ''
-  const fallbackTitle = stripTags(subject) || '(제목 없음)'
-  const joined = (list: string[]) => clip(list.join(' '), 160)
+// 작업명은 자르지 않은 채로 돌려준다. 끝의 _MMDD 날짜를 판단한 뒤에 화면용으로 줄인다.
+type Parsed = { kind: MailKind; role?: MailRole; title: string; author: string; excerpt: string }
 
-  if (DONE_SUBJECT.test(subject)) {
-    const match = DONE_TITLE.exec(subject)
+function parseItem(item: Item): Parsed {
+  const head = HEADLINE.exec(item.headline)
+  const author = head?.[1]?.trim() ?? ''
+  const action = head?.[2] ?? ''
+  const fallbackTitle = item.text || item.headline || '(제목 없음)'
 
-    return {
-      kind: 'done',
-      title: match?.[2] ?? (first || fallbackTitle),
-      ...(match?.[1] === undefined ? {} : { project: match[1] }),
-      excerpt: joined(content.slice(1)),
-    }
-  }
-  if (REGISTER_SUBJECT.test(subject)) {
-    const match = REGISTER_TITLE.exec(subject)
-    const title = match?.[2] ?? (first || fallbackTitle)
-    // 본문 첫 줄이 작업명이면 그 다음부터가 요청 내용이다.
-    const request = first !== '' && (first === title || first.startsWith('[')) ? content.slice(1) : content
-
+  if (PARTICIPANT_ACTION.test(action) || ASSIGNEE_ACTION.test(action)) {
     return {
       kind: 'register',
-      title,
-      ...(match?.[1] === undefined ? {} : { project: match[1] }),
-      excerpt: joined(request),
+      role: ASSIGNEE_ACTION.test(action) ? 'assignee' : 'participant',
+      title: fallbackTitle,
+      author,
+      // 배정 알림에는 요청 내용이 없다. 작업명만 온다.
+      excerpt: '',
     }
   }
-  const comment = splitComment(subject)
-  const isMention = content.some(line => line.includes(`@${name}`))
-  if (comment !== undefined || content.length > 0) {
-    return {
-      kind: isMention ? 'mention' : 'comment',
-      title: comment?.title ?? fallbackTitle,
-      ...(comment === undefined ? {} : { project: comment.project }),
-      excerpt: joined(content),
-    }
-  }
+  if (MENTION_ACTION.test(action)) {
+    const mention = splitMention(item.text)
 
-  return { kind: 'other', title: fallbackTitle, excerpt: '' }
+    return {
+      kind: 'mention',
+      title: mention?.title ?? fallbackTitle,
+      author,
+      excerpt: clip(mention?.comment ?? '', 160),
+    }
+  }
+  // 마감임박처럼 아직 형식을 모르는 알림. 머리말을 그대로 보인다.
+  // 글이 작업명만인지 [작업명] 뒤에 다른 글이 붙는지 모르므로, [[로 시작할 때만 바깥 대괄호를 벗긴다.
+  const mention = item.text.startsWith('[[') ? splitMention(item.text) : undefined
+
+  return {
+    kind: 'other',
+    title: mention?.title ?? fallbackTitle,
+    author,
+    excerpt: clip(item.headline, 160),
+  }
+}
+
+// 작업명 앞의 [고객사]. 프로젝트 이름은 메일에 없어서 주간 보고에서 묶음 이름으로 쓴다.
+function clientOf(title: string): string {
+  return TITLE_CLIENT.exec(title)?.[1]?.trim() ?? ''
 }
 
 // 작업명 끝 _MMDD가 메일 날짜보다 하루 이상 앞서면 예전에 등록된 작업이다.
@@ -376,47 +414,52 @@ function isOlderTitle(title: string, at: number): boolean {
   return sentDay - registered >= DAY_MS
 }
 
-function findAuthor(rows: string[], sender: string): string {
-  for (const line of rows) {
-    const from = /^(?:From|작성자|등록자)\s*[:：]\s*([^(<\n]+)/i.exec(line)
-    const who = from?.[1]?.trim() ?? ''
-    if (who !== '') return clip(who, 20)
-  }
-  const display = sender.replace(/<[^>]*>/, '').replace(/"/g, '').trim()
-
-  return display === '' ? '매티' : clip(display, 20)
-}
-
-function toMail(message: unknown, threadId: string, name: string): MattyMail | undefined {
-  if (!isRecord(message)) return undefined
-  const id = str(message.id)
-  if (id === '') return undefined
+// 메일 한 통에 든 알림 항목마다 한 건씩 돌려준다. id는 <메시지 id>#<항목 순서>다.
+function toMails(message: unknown, threadId: string): MattyMail[] {
+  if (!isRecord(message)) return []
+  const messageId = str(message.id)
+  if (messageId === '') return []
   const sender = plain(senderText(message.sender ?? message.from))
-  if (!sender.toLowerCase().includes(SENDER) && !sender.includes('매티')) return undefined
+  if (!sender.toLowerCase().includes(SENDER) && !/[매메]티/.test(sender)) return []
   const subject = plain(str(message.subject))
-  const body = str(message.plaintextBody) || str(message.body) || str(message.snippet)
-  const { taskNo, taskUrl } = findTaskNo(subject, body)
-  if (taskNo === undefined) return undefined
-  const rows = lines(body)
-  const parsed = parseMail(subject, rows, name)
+  const body = str(message.plaintextBody) || str(message.body)
   const viewUrl = str(message.viewUrl)
   const at = parseDate(message.date ?? message.internalDate)
 
-  return {
-    id,
-    threadId,
-    taskNo,
-    kind: parsed.kind,
-    subject: clip(subject, 120),
-    title: clip(parsed.title, 120),
-    hasOldDate: isOlderTitle(parsed.title, at),
-    ...(parsed.project === undefined ? {} : { project: clip(parsed.project, 60) }),
-    author: findAuthor(rows, sender),
-    at,
-    excerpt: parsed.excerpt || clip(plain(str(message.snippet)), 160),
-    ...(taskUrl === undefined ? {} : { taskUrl }),
-    ...(GMAIL_URL.test(viewUrl) ? { mailUrl: viewUrl } : {}),
-  }
+  return splitItems(lines(body)).map((item, order): MattyMail => {
+    const parsed = parseItem(item)
+    const client = clientOf(parsed.title)
+
+    return {
+      id: `${messageId}#${order}`,
+      threadId,
+      taskNo: item.taskNo,
+      kind: parsed.kind,
+      ...(parsed.role === undefined ? {} : { role: parsed.role }),
+      subject: clip(subject, 120),
+      title: clip(parsed.title, 120),
+      hasOldDate: isOlderTitle(parsed.title, at),
+      ...(item.projectId === '' ? {} : { projectId: item.projectId }),
+      ...(client === '' ? {} : { client: clip(client, 40) }),
+      author: parsed.author === '' ? '메티' : clip(parsed.author, 20),
+      at,
+      excerpt: parsed.excerpt,
+      taskUrl: item.taskUrl,
+      ...(GMAIL_URL.test(viewUrl) ? { mailUrl: viewUrl } : {}),
+    }
+  })
+}
+
+// 메일 한 통에서 나온 항목들은 id 앞부분(메시지 id)이 같다.
+function messageIdOf(mail: MattyMail): string {
+  const cut = mail.id.lastIndexOf('#')
+
+  return cut < 0 ? mail.id : mail.id.slice(0, cut)
+}
+
+// 배정 알림은 참여자 추가인지 담당자 지정인지로 보인다.
+function mailLabel(mail: MattyMail): string {
+  return mail.kind === 'register' && mail.role !== undefined ? ROLE_LABEL[mail.role] : KIND_LABEL[mail.kind]
 }
 
 function toThreads(data: unknown): ThreadRef[] {
@@ -461,24 +504,22 @@ function buildTasks(list: MattyMail[], seen: Record<string, number>): Task[] {
     if (latest === undefined) continue
     const mine = sorted.find(mail => RELEVANT.has(mail.kind))
     const lead = mine ?? latest
-    // 등록 메일은 처음 등록할 때와 기존 작업에 작업자를 추가·수정할 때 모두 온다.
-    // 같은 작업의 이전 메일이 있거나 작업명 날짜가 지난 날이면 기존 작업에 지정된 것으로 본다.
+    // 배정 알림은 새 작업을 등록할 때와 기존 작업에 나를 추가·지정할 때 모두 온다.
+    // 같은 작업의 이전 알림이 있거나 작업명 날짜가 지난 날이면 기존 작업에 배정된 것으로 본다.
     const isUpdate =
       lead.kind === 'register' &&
       (sorted.some(mail => mail.at < lead.at) || lead.hasOldDate)
-    const section: Section = mine === undefined ? 'comments' : lead.kind === 'register' && !isUpdate ? 'new' : 'mine'
+    const section: Section = mine === undefined ? 'others' : lead.kind === 'register' && !isUpdate ? 'new' : 'mine'
     const named = sorted.find(mail => mail.kind === 'register') ?? sorted.find(mail => mail.kind !== 'other') ?? lead
-    const project = sorted.find(mail => mail.project !== undefined)?.project
     tasks.push({
       taskNo,
       title: named.title,
-      ...(project === undefined ? {} : { project }),
       mails: sorted,
       lead,
-      leadLabel: isUpdate ? UPDATE_LABEL : KIND_LABEL[lead.kind],
+      leadLabel: lead.kind === 'register' ? `${isUpdate ? UPDATE_LABEL : NEW_LABEL} · ${mailLabel(lead)}` : mailLabel(lead),
+      isUpdate,
       section,
       lastAt: lead.at,
-      isDone: latest.kind === 'done',
       isUnread: lead.at > (seen[taskNo] ?? 0),
     })
   }
@@ -619,6 +660,10 @@ function isMail(value: unknown): value is MattyMail {
 
 let isFetching = false
 let processed: string[] = []
+// 검색 결과에 메시지 id가 없어서, 본문을 읽은 뒤에도 확인할 때마다 다시 읽는 스레드(이 세션에서 읽은 것).
+// 값은 마지막으로 읽은 차례다. 한 번에 읽는 수를 넘으면 읽은 지 오래된 것부터 돌아가며 읽는다.
+const rereadThreads = new Map<string, number>()
+let readTurn = 0
 // 지난 조회에서 다 읽지 못한 메일이 남았는지. 모듈이 다시 로드되면 처음처럼 끝까지 검색한다.
 let hasBacklog = true
 
@@ -630,16 +675,16 @@ async function notifyNew($: EngineInterface, fresh: MattyMail[], since: number):
     .sort((a, b) => b.at - a.at)
   const first = unseen[0]
   if (first === undefined) return
-  const head = `${KIND_LABEL[first.kind]} #${first.taskNo} ${first.title}`
+  const head = `${mailLabel(first)} #${first.taskNo} ${first.title}`
   const text = unseen.length === 1 ? `매티 ${head}` : `매티 알림 ${unseen.length}건 · ${head} 외`
   $.ui.toast(clip(text, 200))
-  await quietly(() => $.ui.notify(clip(first.excerpt || head, 200), { title: `매티 ${KIND_LABEL[first.kind]}` }))
+  await quietly(() => $.ui.notify(clip(first.excerpt || head, 200), { title: `매티 ${mailLabel(first)}` }))
   await startAlert($, unseen.length)
 }
 
 // 확인하지 않은(처리할) 작업 수. 탭 제목에 붙인다.
 function unreadCount(list: MattyMail[], seen: Record<string, number>): number {
-  return buildTasks(list, seen).filter(task => task.isUnread && !task.isDone && task.section !== 'comments').length
+  return buildTasks(list, seen).filter(task => task.isUnread && task.section !== 'others').length
 }
 
 async function paneTitle($: EngineInterface): Promise<string> {
@@ -704,14 +749,16 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
   }))
   try {
     const startedAt = await $.clock.now()
-    const query = `from:${SENDER} newer_than:${settings.days}d`
+    // 로그인 인증 코드 메일은 본문을 읽지 않도록 검색에서 뺀다.
+    const query = `from:${SENDER} -subject:"인증 코드" newer_than:${settings.days}d`
     const current = await read($, mails)
-    const known = new Set([...current.map(mail => mail.id), ...processed])
+    const known = new Set([...current.map(messageIdOf), ...processed])
+    // 검색 결과에 메시지 id가 없는 스레드는 새 메시지가 붙었는지 알 수 없으므로 매번 다시 읽는다.
+    // 이미 읽은 메시지는 아래에서 메시지 id로 걸러 두 번 넣지 않는다.
     const isKnown = (thread: ThreadRef) =>
-      thread.messageIds.length === 0
-        ? known.has(`thread:${thread.id}`)
-        : thread.messageIds.every(id => known.has(id))
-    // 매티 메일은 한 통이 스레드 하나다. 검색은 최신순이라 한 페이지가 모두 읽은 메일이면 그 뒤도 읽은 것이다.
+      thread.messageIds.length > 0 && thread.messageIds.every(id => known.has(id))
+    // 제목이 같은 메일(새 알림 N건)은 한 스레드로 합쳐지므로, 스레드에 처음 보는 메시지가 있으면 다시 읽는다.
+    // 검색은 최신순이라 한 페이지가 모두 읽은 메일이면 그 뒤도 읽은 것이다.
     // 다만 지난번에 다 읽지 못한 메일이 남아 있으면(hasBacklog) 그 페이지까지 가야 하므로 중간에 멈추지 않는다.
     const threads: ThreadRef[] = []
     let pageToken = ''
@@ -732,14 +779,20 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
       threads.push(...found)
       pageToken = isRecord(data) ? str(data.nextPageToken) : ''
       if (pageToken === '') break
+      // 메시지 id가 없는 스레드는 읽은 것으로 치지 않으므로, 그런 스레드가 있으면 다음 페이지도 검색한다.
       if (!hasBacklog && found.every(isKnown)) {
         isCaughtUp = true
         break
       }
     }
-    // 처음 보는 메시지가 있는 스레드만 본문을 읽는다. 메시지 id가 없는 스레드는 한 번만 읽는다.
+    // 처음 보는 메시지가 있는 스레드와 아직 읽지 않은 스레드를 먼저 읽는다.
+    // 메시지 id가 없어 다시 읽는 스레드는 남는 자리에서 읽은 지 오래된 것부터 읽어, 여러 번에 걸쳐 모두 돌아간다.
     const unread = threads.filter(thread => !isKnown(thread))
-    const todo = unread.slice(0, THREADS_PER_FETCH)
+    const unseen = unread.filter(thread => !rereadThreads.has(thread.id))
+    const again = unread
+      .filter(thread => rereadThreads.has(thread.id))
+      .sort((a, b) => (rereadThreads.get(a.id) ?? 0) - (rereadThreads.get(b.id) ?? 0))
+    const todo = [...unseen, ...again].slice(0, THREADS_PER_FETCH)
     const fresh: MattyMail[] = []
     // 본문을 읽은 스레드의 id만 처리 완료로 남긴다. 중간에 실패하면 거기까지 읽은 것만 저장하고 나머지는 다음에 다시 읽는다.
     const done: string[] = []
@@ -757,18 +810,20 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
         failure = error
         break
       }
-      if (thread.messageIds.length === 0) done.push(`thread:${thread.id}`)
+      if (thread.messageIds.length === 0) {
+        readTurn += 1
+        rereadThreads.set(thread.id, readTurn)
+      }
       for (const message of threadMessages(data)) {
         const id = isRecord(message) ? str(message.id) : ''
         if (id === '' || known.has(id)) continue
         known.add(id)
         done.push(id)
-        const mail = toMail(message, thread.id, settings.myName)
-        if (mail !== undefined) fresh.push(mail)
+        fresh.push(...toMails(message, thread.id))
       }
     }
-    // 페이지 한도에 걸려 끝까지 못 본 경우도 남은 것으로 본다.
-    hasBacklog = failure !== undefined || unread.length > todo.length || (pageToken !== '' && !isCaughtUp)
+    // 페이지 한도에 걸려 끝까지 못 본 경우도 남은 것으로 본다. 다시 읽는 스레드는 남은 것으로 치지 않는다.
+    hasBacklog = failure !== undefined || unseen.length > THREADS_PER_FETCH || (pageToken !== '' && !isCaughtUp)
     processed = [...processed, ...done].slice(-PROCESSED_KEEP)
     const now = await $.clock.now()
     const since = now - settings.days * DAY_MS
@@ -913,7 +968,7 @@ async function openUrl($: EngineInterface, url: string | undefined, allowed: Reg
 }
 
 async function askSummary($: EngineInterface, task: Task): Promise<void> {
-  const text = `매티 Task #${task.taskNo} (${task.title}) 메일과 TaskURL 내용 요약해줘`
+  const text = `매티 Task #${task.taskNo} (${task.title}) 알림 메일과 테스크 내용 요약해줘`
   const filled = await $.prompt.fill({ text, mode: 'replace' })
   if (!filled.isFilled) $.ui.toast('지금은 입력창에 넣을 수 없습니다.')
 }
@@ -928,7 +983,7 @@ function statusText(state: FetchStatus, now: number, settings: Settings): string
 }
 
 // ── 주간 보고 ──────────────────────────────────────────────
-// 기간 안에 나에게 온 새 작업 등록·작업자 지정·멘션을 프로젝트별로 모은다(주간회의용).
+// 기간 안에 나에게 온 새 작업 등록·기존 작업 배정·멘션을 프로젝트별로 모은다(주간회의용).
 
 type WeeklyLabel = 'new' | 'assigned' | 'mention'
 
@@ -938,15 +993,14 @@ type WeeklyItem = {
   label: WeeklyLabel
   // 기간 안에 받은 멘션 수
   mentions: number
-  // 기간 안에 처음 받은 내 메일
+  // 기간 안에 처음 받은 내 알림
   firstAt: number
   author: string
-  // 완료 메일을 받았는지(지금까지)
-  isDone: boolean
   taskUrl?: string
 }
 
-type WeeklyGroup = { project: string; items: WeeklyItem[] }
+// id는 매티 프로젝트 ID(모르면 빈 문자열), project는 화면에 보일 이름
+type WeeklyGroup = { id: string; project: string; items: WeeklyItem[] }
 
 type Weekly = {
   start: number
@@ -958,11 +1012,10 @@ type Weekly = {
 }
 
 const WEEKLY_LABEL: Record<WeeklyLabel, string> = {
-  new: '신규 등록',
+  new: NEW_LABEL,
   assigned: UPDATE_LABEL,
   mention: '멘션',
 }
-const WEEKLY_SHORT: Record<WeeklyLabel, string> = { new: '신규', assigned: '지정', mention: '멘션' }
 const WEEKLY_COLOR: Record<WeeklyLabel, string> = { new: 'suggestion', assigned: 'warning', mention: 'warning' }
 const NO_PROJECT = '프로젝트 미상'
 
@@ -994,11 +1047,33 @@ function isoDay(ms: number): string {
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
 }
 
-// 매티 프로젝트명 앞의 연도([2026])는 묶을 때 뗀다.
-function projectName(project: string | undefined): string {
-  const name = (project ?? '').replace(/^\s*\[\d{4}\]\s*/, '').trim()
+// 메일에는 프로젝트 이름이 없고 주소에 프로젝트 ID만 있다. 같은 프로젝트의 작업명 앞 [고객사]를 모아 이름으로 쓴다.
+// 여러 프로젝트에 두루 붙는 [전체]는 이름에서 빼고, 작업이 많은 고객사부터 세 개까지 잇는다.
+const COMMON_CLIENT = '전체'
+const CLIENTS_SHOWN = 3
 
-  return name === '' ? NO_PROJECT : name
+function projectNames(list: MattyMail[]): Map<string, string> {
+  const clients = new Map<string, Map<string, Set<string>>>()
+  for (const mail of [...list].sort((a, b) => a.at - b.at)) {
+    if (mail.projectId === undefined || mail.client === undefined || mail.client === COMMON_CLIENT) continue
+    const byClient = clients.get(mail.projectId) ?? new Map<string, Set<string>>()
+    byClient.set(mail.client, (byClient.get(mail.client) ?? new Set<string>()).add(mail.taskNo))
+    clients.set(mail.projectId, byClient)
+  }
+  const names = new Map<string, string>()
+  for (const [projectId, byClient] of clients) {
+    // 정렬은 순서를 지키므로 작업 수가 같으면 먼저 온 고객사가 앞에 선다.
+    const ordered = [...byClient.entries()].sort((a, b) => b[1].size - a[1].size).map(([client]) => client)
+    names.set(projectId, ordered.slice(0, CLIENTS_SHOWN).join('·'))
+  }
+
+  return names
+}
+
+function projectName(projectId: string | undefined, names: Map<string, string>): string {
+  if (projectId === undefined) return NO_PROJECT
+
+  return names.get(projectId) ?? `프로젝트 ${projectId}`
 }
 
 function weeklyBounds(now: number, range: WeeklyRange, offset: number): { start: number; end: number } {
@@ -1014,6 +1089,7 @@ function buildWeekly(list: MattyMail[], start: number, end: number): Weekly {
     group.push(mail)
     groups.set(mail.taskNo, group)
   }
+  const names = projectNames(list)
   const byProject = new Map<string, WeeklyItem[]>()
   const counts: Record<WeeklyLabel, number> = { new: 0, assigned: 0, mention: 0 }
   for (const [taskNo, group] of groups) {
@@ -1022,12 +1098,14 @@ function buildWeekly(list: MattyMail[], start: number, end: number): Weekly {
     const first = inRange[0]
     if (first === undefined) continue
     const register = inRange.find(mail => mail.kind === 'register')
-    // 목록의 분류와 같은 기준: 같은 작업의 이전 메일이 없고 작업명 날짜도 지나지 않았으면 신규 등록
+    // 목록의 분류와 같은 기준: 같은 작업의 이전 알림이 없고 작업명 날짜도 지나지 않았으면 신규 등록
     const isNew = register !== undefined && !register.hasOldDate && !sorted.some(mail => mail.at < register.at)
     const label: WeeklyLabel = isNew ? 'new' : register !== undefined ? 'assigned' : 'mention'
     const named = sorted.find(mail => mail.kind === 'register') ?? sorted.find(mail => mail.kind !== 'other') ?? first
-    const project = projectName(sorted.find(mail => mail.project !== undefined)?.project)
-    const taskUrl = sorted.find(mail => mail.taskUrl !== undefined)?.taskUrl
+    // 프로젝트 ID로 묶는다. 이름이 같아도 ID가 다르면 다른 프로젝트다.
+    const project = sorted.find(mail => mail.projectId !== undefined)?.projectId ?? ''
+    // 멘션 알림의 주소에는 댓글 위치(?comment=)가 붙어 있어 뗀다.
+    const taskUrl = sorted.find(mail => mail.taskUrl !== undefined)?.taskUrl?.replace(/\?.*$/, '')
     counts[label] += 1
     const items = byProject.get(project) ?? []
     items.push({
@@ -1037,14 +1115,19 @@ function buildWeekly(list: MattyMail[], start: number, end: number): Weekly {
       mentions: inRange.filter(mail => mail.kind === 'mention').length,
       firstAt: first.at,
       author: first.author,
-      isDone: sorted.some(mail => mail.kind === 'done'),
       ...(taskUrl === undefined ? {} : { taskUrl }),
     })
     byProject.set(project, items)
   }
   // 작업이 많은 프로젝트부터, 프로젝트 안에서는 받은 순서대로
   const ordered = [...byProject.entries()]
-    .map(([project, items]): WeeklyGroup => ({ project, items: items.sort((a, b) => a.firstAt - b.firstAt) }))
+    .map(
+      ([projectId, items]): WeeklyGroup => ({
+        id: projectId,
+        project: projectName(projectId === '' ? undefined : projectId, names),
+        items: items.sort((a, b) => a.firstAt - b.firstAt),
+      }),
+    )
     .sort((a, b) => b.items.length - a.items.length || a.project.localeCompare(b.project, 'ko'))
 
   return {
@@ -1069,21 +1152,21 @@ function rangeText(weekly: Weekly): string {
 function summaryText(weekly: Weekly): string {
   const { counts } = weekly
 
-  return `프로젝트 ${weekly.groups.length}개 · 작업 ${weekly.total}건 (신규 ${counts.new} · 지정 ${counts.assigned} · 멘션 ${counts.mention})`
+  return `프로젝트 ${weekly.groups.length}개 · 작업 ${weekly.total}건 (신규 ${counts.new} · 배정 ${counts.assigned} · 멘션 ${counts.mention})`
 }
 
 // 주간회의에 붙여 넣을 마크다운
 function weeklyReport(weekly: Weekly, settings: Settings): string {
   const rows = [`## 매티 주간 작업 보고 · ${rangeText(weekly)}`, `${settings.myName} · ${summaryText(weekly)}`]
-  if (weekly.total === 0) rows.push('', '이 기간에 나에게 온 새 작업·지정·멘션이 없습니다.')
+  if (weekly.total === 0) rows.push('', '이 기간에 나에게 온 새 작업·배정·멘션이 없습니다.')
   for (const group of weekly.groups) {
     rows.push('', `### ${group.project} (${group.items.length}건)`)
     for (const item of group.items) {
-      const tags = [labelText(item).replace(UPDATE_LABEL, '지정'), ...(item.isDone ? ['완료'] : [])]
-      rows.push(`- [${tags.join(' · ')}] #${item.taskNo} ${item.title} — ${dayText(item.firstAt)} ${item.author}`)
+      const tag = labelText(item).replace(UPDATE_LABEL, '배정')
+      rows.push(`- [${tag}] #${item.taskNo} ${item.title} — ${dayText(item.firstAt)} ${item.author}`)
     }
   }
-  rows.push('', '※ 매티 알림 메일 기준입니다. 현재 진행 상태는 매티에서 확인하세요.')
+  rows.push('', '※ 매티 알림 메일 기준입니다. 메일 없이 온 알림은 빠져 있고, 현재 진행 상태는 매티에서 확인하세요.')
 
   return rows.join('\n')
 }
@@ -1136,7 +1219,7 @@ async function copyReport($: EngineInterface, text: string, surface: RenderSurfa
   $.ui.toast(copied.isCopied ? '주간 보고를 복사했습니다.' : '복사하지 못했습니다.')
 }
 
-// 메일만으로는 현재 상태를 모르므로, TaskURL까지 읽어 정리하도록 스킬에 넘긴다.
+// 메일만으로는 현재 상태를 모르므로, 매티의 Task 화면까지 읽어 정리하도록 스킬에 넘긴다.
 async function askWeekly($: EngineInterface, weekly: Weekly): Promise<void> {
   const tasks = weekly.groups.flatMap(group => group.items.map(item => `#${item.taskNo}`))
   const text = `/matty-task-reader 주간 보고 ${isoDay(weekly.start)} ~ ${isoDay(weekly.end - 1)} (${tasks.join(', ')})`
@@ -1254,7 +1337,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const tasks = buildTasks(await read($, mails), await read($, checked)).filter(
-      task => task.isUnread && !task.isDone && task.section !== 'comments',
+      task => task.isUnread && task.section !== 'others',
     )
     await read($, isPaneOpen)
     // 보지 않은 새 알림이 있으면 점이 깜빡인다(blinkOn이 바뀔 때마다 다시 그린다).
@@ -1273,7 +1356,7 @@ export const register: Register = (on, options) => {
           <Box flexShrink={1}>
             <Text color={isDimDot ? 'subtle' : 'warning'}>{isDimDot ? '○ ' : '● '}</Text>
             <Text wrap="truncate-end" bold={isAlerting}>
-              매티 새 작업 {registers} · 지정·멘션 {mine}
+              매티 새 작업 {registers} · 배정·멘션 {mine}
             </Text>
           </Box>
           <Button
@@ -1295,20 +1378,18 @@ export const register: Register = (on, options) => {
     const open = await read($, expanded)
     const now = Date.now()
     const tasks = buildTasks(list, seen)
-    const live = tasks.filter(task => !task.isDone)
-    const mineOrNew = live.filter(task => task.section !== 'comments')
+    const mineOrNew = tasks.filter(task => task.section !== 'others')
     const registers = mineOrNew.filter(task => task.isUnread && task.section === 'new')
     const mine = mineOrNew.filter(task => task.isUnread && task.section === 'mine')
     const done = mineOrNew.filter(task => !task.isUnread)
-    const comments = live.filter(task => task.section === 'comments')
-    const closed = tasks.filter(task => task.isDone)
+    const others = tasks.filter(task => task.section === 'others')
     const unread = [...registers, ...mine]
 
     const card = (task: Task, isDim: boolean) => {
       const isOpenCard = open.includes(`task:${task.taskNo}`)
       const lead = task.lead
-      const isTracked = task.section !== 'comments'
-      const isFresh = isTracked && task.isUnread && !task.isDone
+      const isTracked = task.section !== 'others'
+      const isFresh = isTracked && task.isUnread
 
       // 카드끼리 구분되도록 옅은 테두리를 두르고, 간격은 섹션 Box의 gap으로 띄운다.
       return (
@@ -1327,10 +1408,8 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>
           <Text dimColor wrap="wrap">
-            <Text color={task.leadLabel === UPDATE_LABEL ? 'warning' : KIND_COLOR[lead.kind]}>{task.leadLabel}</Text>{' '}
+            <Text color={task.isUpdate ? 'warning' : KIND_COLOR[lead.kind]}>{task.leadLabel}</Text>{' '}
             {lead.author} · {timeText(lead.at, now)}
-            {task.isDone ? ' · 완료됨' : ''}
-            {task.project === undefined ? '' : ` · ${task.project}`}
           </Text>
           {lead.excerpt !== '' && (
             <Text dimColor={isDim} wrap="wrap">
@@ -1341,10 +1420,10 @@ export const register: Register = (on, options) => {
             task.mails.map(mail => (
               <Box key={`mail:${mail.id}`} flexDirection="column" marginLeft={2} marginTop={1}>
                 <Text dimColor wrap="wrap">
-                  <Text color={KIND_COLOR[mail.kind]}>{KIND_LABEL[mail.kind]}</Text> {mail.author} ·{' '}
+                  <Text color={KIND_COLOR[mail.kind]}>{mailLabel(mail)}</Text> {mail.author} ·{' '}
                   {timeText(mail.at, now)}
                 </Text>
-                <Text wrap="wrap">{mail.excerpt || mail.subject}</Text>
+                <Text wrap="wrap">{mail.excerpt || mail.title}</Text>
                 {mail.mailUrl !== undefined && (
                   <Button
                     key={`gmail:${mail.id}`}
@@ -1360,24 +1439,24 @@ export const register: Register = (on, options) => {
             <Button
               key={`open:${task.taskNo}`}
               label="Task 열기"
-              onPress={() => openUrl($, task.mails.find(mail => mail.taskUrl)?.taskUrl, TASK_URL)}
+              onPress={() => openUrl($, task.mails.find(mail => mail.taskUrl)?.taskUrl, TASK_LINK)}
             />
             <Text> </Text>
             <Button key={`ask:${task.taskNo}`} label="요약 요청" onPress={() => askSummary($, task)} />
             <Text> </Text>
-            {isTracked && !task.isDone && (
+            {isTracked && (
               <Button
                 key={`check:${task.taskNo}`}
                 label={task.isUnread ? '확인' : '다시 표시'}
                 onPress={() => setChecked($, task, task.isUnread)}
               />
             )}
-            {isTracked && !task.isDone && <Text> </Text>}
+            {isTracked && <Text> </Text>}
             <Button
               key={`more:${task.taskNo}`}
               plain
               dimColor
-              label={isOpenCard ? '접기' : `메일 ${task.mails.length}통 보기`}
+              label={isOpenCard ? '접기' : `알림 ${task.mails.length}건 보기`}
               onPress={() => toggleExpanded($, `task:${task.taskNo}`)}
             />
           </Box>
@@ -1459,10 +1538,9 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {section('새 작업 등록', registers, '새로 등록된 작업이 없습니다.')}
-        {section('나를 지정·멘션', mine, '나를 지정하거나 멘션한 작업이 없습니다.')}
+        {section('기존 작업 배정·멘션', mine, '기존 작업에 배정되거나 멘션된 것이 없습니다.')}
         {folded('section:checked', '확인함', done)}
-        {folded('section:comments', '기타 댓글 (나를 멘션하지 않은 작업)', comments)}
-        {folded('section:closed', '완료됨', closed)}
+        {folded('section:others', '기타 알림 (배정·멘션이 아닌 것)', others)}
       </Box>
     )
   })
@@ -1496,11 +1574,9 @@ export const register: Register = (on, options) => {
         </Text>
         <Text dimColor wrap="wrap">
           <Text color={WEEKLY_COLOR[item.label]}>{labelText(item)}</Text> {dayText(item.firstAt)} · {item.author}
-          {item.isDone ? ' · ' : ''}
-          {item.isDone && <Text color="success">완료</Text>}
         </Text>
         <Box marginTop={1}>
-          <Button key={`wopen:${item.taskNo}`} label="Task 열기" onPress={() => openUrl($, item.taskUrl, TASK_URL)} />
+          <Button key={`wopen:${item.taskNo}`} label="Task 열기" onPress={() => openUrl($, item.taskUrl, TASK_LINK)} />
         </Box>
       </Box>
     )
@@ -1570,11 +1646,11 @@ export const register: Register = (on, options) => {
         </Box>
         {weekly.total === 0 && (
           <Box marginTop={1}>
-            <Text dimColor>이 기간에 나에게 온 새 작업·지정·멘션이 없습니다.</Text>
+            <Text dimColor>이 기간에 나에게 온 새 작업·배정·멘션이 없습니다.</Text>
           </Box>
         )}
         {weekly.groups.map(group => (
-          <Box key={`project:${group.project}`} flexDirection="column" marginTop={1} gap={1}>
+          <Box key={`project:${group.id}`} flexDirection="column" marginTop={1} gap={1}>
             <Text bold>
               {group.project} ({group.items.length})
             </Text>

@@ -1,21 +1,31 @@
-// register: [작업등록] 메일(새 작업 등록이거나 기존 작업에 작업자 지정·수정), mention: 댓글에서 @내이름,
-// comment: 그 밖의 댓글(다른 사람 멘션, 멘션 없음), done: [작업완료] 알림, other: 형식을 모르는 매티 메일
-export type MailKind = 'register' | 'mention' | 'comment' | 'done' | 'other'
+// register: 배정 알림(참여자로 추가·담당자로 지정. 새 작업 등록이거나 기존 작업에 배정), mention: 나를 언급한 댓글,
+// other: 그 밖의 Task 알림(마감임박 등 아직 형식을 모르는 것)
+export type MailKind = 'register' | 'mention' | 'other'
 
-// 매티 메일 한 통. 본문은 저장하지 않고 화면에 필요한 요약만 남긴다.
+// 배정 알림의 종류: 참여자로 추가, 담당자로 지정
+export type MailRole = 'participant' | 'assignee'
+
+// 매티 알림 한 건. 메일 한 통에 여러 건이 들어 있을 수 있어 id는 <메시지 id>#<항목 순서>다.
+// 본문은 저장하지 않고 화면에 필요한 요약만 남긴다.
 export type MattyMail = {
   id: string
   threadId: string
+  // 매티 작업 ID(Task 주소의 마지막 숫자)
   taskNo: string
   kind: MailKind
+  role?: MailRole
   subject: string
   title: string
   // 작업명 끝 _MMDD가 메일 날짜보다 앞선다(예전에 등록된 작업). 줄이기 전 작업명으로 판단한다.
   hasOldDate: boolean
-  // 매티 프로젝트(예: [2026] 자동차부품재단)
-  project?: string
+  // 매티 프로젝트 ID(Task 주소에 있다). 프로젝트 이름은 메일에 없다.
+  projectId?: string
+  // 작업명 앞의 [고객사](예: 자동차부품)
+  client?: string
+  // 알림을 만든 사람(추가·지정·언급한 사람)
   author: string
   at: number
+  // 멘션이면 댓글 앞부분. 배정 알림에는 요청 내용이 없어 비어 있다.
   excerpt: string
   taskUrl?: string
   mailUrl?: string
@@ -38,7 +48,7 @@ declare module 'claude-code' {
       alert: number
       blinkOn: boolean
       status: Shaped<FetchStatus>
-      // 작업 번호 → 확인 처리한 시점까지의 마지막 메일 시각
+      // 작업 번호 → 확인 처리한 시점까지의 마지막 알림 시각
       checked: Shaped<Record<string, number>>
       expanded: Shaped<string[]>
       isPaneOpen: boolean

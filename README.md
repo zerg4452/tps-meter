@@ -93,46 +93,46 @@ Opens a pane (`프롬프트 메모`) for prompts you want to keep at hand.
 
 ## matty-inbox
 
-Opens a pane (`매티 알림`) that reads 매티 mail (`matty@easymedia.net`) through the session's Gmail connector and groups it by Task number, so every comment shows under the task it belongs to.
+Opens a pane (`매티 알림`) that reads 매티 notification mail (`matty@easymedia.net`, subjects starting `[메티]`) through the session's Gmail connector and groups it by Task number, so every notification shows under the task it belongs to. It follows the mail format of the renewed 매티 (`tty.easymedia.me`, 2026-12).
 
 ```
-최근 14일 · 10:03 확인 새로고침 모두 확인
+최근 14일 · 10:03 확인 새로고침
 새 작업 등록 (1)
-● #73069 [미래에셋자산운용] 긴급 보안 관련 요청건_1110
-  등록 오정선 · 16:58 · [2026] 미래에셋그룹&자산운용 영문
-  # 요청자 : 허성중(미래에셋자산운용 IT운영팀) # 요청 내용 …
-  [Task 열기] [요약 요청] [확인] 메일 1통 보기
-나를 지정·멘션 (1)
-● #70985 [HD현대오일뱅크] 국,영문 홍보영상 확인_1027
-  멘션 임혜경 · 09:41 · [2026] HD현대오일뱅크_통합
-  @김학규 님 개발 반영 후 말씀 부탁드립니다.
+● #1116455 [자동차부품] 회원 본인인증 실패 확인_1201
+  신규 등록 · 담당자 지정 주경희 · 16:54
+  [Task 열기] [요약 요청] [확인] 알림 1건 보기
+기존 작업 배정·멘션 (1)
+● #1047301 [자생한방병원] 이용후기 적용 요청_1027
+  멘션 임하은 · 14:39
+  @주경희 과장님 수정완료되어 하단 댓글에 내용추가해뒀습니다 …
 ▸ 확인함 (3)
-▸ 기타 댓글 (나를 멘션하지 않은 작업) (6)
-▸ 완료됨 (2)
+▸ 기타 알림 (배정·멘션이 아닌 것) (0)
 ```
 
-- **새 작업 등록**: a `[작업등록]` mail for a task not seen before, whose name date (`_MMDD`) is the mail's own day.
-- **나를 지정·멘션**: a comment with `@<your name>`, or a `[작업등록]` mail for an existing task (an earlier mail for it, or a name date before the mail's day), shown as `작업자 지정·업데이트`. 매티 sends `[작업등록]` both when a task is created and when it is updated, and the mail does not list the assignees, so this is a guess from those two signals.
-- **기타 댓글**: tasks that only have comments that do not mention you. **완료됨**: tasks whose latest mail is `[작업완료]`.
-- Each task is a card with a faint rounded border, one line apart. 확인함, 기타 댓글 and 완료됨 are folded; opened, they show the 5 most recent tasks and `더 보기 (N건)` for the rest.
-- `확인` moves a task to 확인함 until a newer registration or mention for it arrives. `모두 확인` does it for every new one.
-- `Task 열기` opens the TaskURL in your default browser (only `easymedia.matty.works` addresses). `요약 요청` puts a prompt for the `matty-task-reader` skill into the prompt box. `메일 N통 보기` lists every mail of the task, each with `메일 열기` (Gmail).
+- One mail can carry several notifications (`[메티] 새 알림 N건`), also for different tasks. Each notification is one entry, read from its headline, the line under it, and its `바로가기` link (`https://tty.easymedia.me/project/<project id>/kanban/task/<task id>`). Mail with the same subject lands in one Gmail thread, so every message of a thread is read.
+- **새 작업 등록**: a 배정 notification (`참여자로 추가했습니다` or `담당자로 지정했습니다`) for a task not seen before, whose name date (`_MMDD`) is the mail's own day.
+- **기존 작업 배정·멘션**: a `언급했습니다` notification, or a 배정 notification for an existing task (an earlier notification for it, or a name date before the mail's day), shown as `기존 작업 배정`. A mention is told by its headline; 매티 cuts the comment text, so your name can be missing from it.
+- **기타 알림**: tasks that only have other notifications with a task link (마감임박 and the like), shown with their headline as is. Notifications without a task link (결재) and the login code mail are not read.
+- Each task is a card with a faint rounded border, one line apart. 확인함 and 기타 알림 are folded; opened, they show the 5 most recent tasks and `더 보기 (N건)` for the rest.
+- `확인` moves a task to 확인함 until a newer 배정 or mention for it arrives. `모두 확인` does it for every new one.
+- `Task 열기` opens the task in your default browser (only `tty.easymedia.me` task addresses). `요약 요청` puts a prompt for the `matty-task-reader` skill into the prompt box. `알림 N건 보기` lists every notification of the task, each with `메일 열기` (Gmail).
+- 매티 does not send mail for every notification, so the pane can miss some. The full list is the 알림센터 in 매티 (`/notifications`).
 - Mail is fetched when a session starts and every 3 minutes, pane open or not. Each session shows a toast for a registration or mention that arrives after its own first fetch; mail already there is not announced. A band above the prompt counts the unchecked ones while there are any.
 - While another pane's tab is shown, a new registration or mention makes the tab title blink (`● 매티 새 알림 N` / `○ 매티 새 알림 N`, every 0.8s) until you look at the 매티 알림 tab; the dot of the band above the prompt blinks with it. Otherwise the tab reads `매티 알림 (N)`, N being the unchecked tasks. A pane you closed is not reopened. With one pane open the app draws no tab title, so only the band blinks.
 - 확인 state is shared by all sessions on this machine, one stored entry per task, so one session does not undo another's.
 - The Gmail server is looked for in this order: the `gmailServer` option when set, a server whose name or `search_threads` description says Gmail, a server that has the Gmail connector's tools together (`search_threads`, `get_thread`, `list_labels`, `create_draft`), then `claude.ai Gmail`, `Gmail` and `gmail`. Among those, the one that answered last time goes first (remembered across sessions); a remembered name that is no longer among them is not called. The desktop app can register the connector under an id, so its name alone may not say Gmail. A server with only some of those tools is never tried, so the mail query does not go to another service. A server that answers with an error (sign-in expired, say) is passed over for the next one and not remembered. When none answers, the pane shows the names it tried.
 - Changing `myName` (or a new version of the mail rules) drops the cached mail and reads it again.
-- Only the Gmail connector's read tools (`search_threads`, `get_thread`) are called. Mail bodies are not stored, only the task number, title, project, author, time and a short excerpt.
+- Only the Gmail connector's read tools (`search_threads`, `get_thread`) are called. Mail bodies are not stored, only the task number, title, project id, client name, author, time and a short excerpt.
 - Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14), `weeklyFrom` (월), `weeklyTo` (목), `weeklyHour` (15), `gmailServer` (empty; the Gmail connector's server name or id as `/mcp` lists it, only when it is not found by itself).
 
 `/matty-inbox` opens or closes the pane.
 
 ### 주간 보고
 
-A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period (default Monday to Thursday): new registrations, 작업자 지정·업데이트, and `@<your name>` mentions.
-- Tasks are grouped by project (the `[2026]` prefix dropped), the project with the most tasks first, and each task shows its kind, how many mentions came in the period, the day it first came, and `완료` once a completion mail arrived. Comments that mention only someone else are left out.
+A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period (default Monday to Thursday): new registrations, 기존 작업 배정, and mentions.
+- Tasks are grouped by project id, the project with the most tasks first, and each task shows its kind, how many mentions came in the period, and the day it first came. The mail has no project name, so a group is named after the `[고객사]` at the front of its task names (`[전체]` left out, up to three names), or `프로젝트 <id>` when there is none. Other notifications are left out.
 - `시작 ○요일` / `끝 ○요일` move the period's first or last day by one. The period you set is kept for every session until you press `기본값(…)`, which goes back to `weeklyFrom`–`weeklyTo`. `◀ 이전 주` / `다음 주 ▶` look up to four weeks back.
-- `보고서 복사` copies a Markdown roll-up to paste into the meeting notes. `상세 보고서 요청` puts `/matty-task-reader 주간 보고 <기간> (#번호, …)` into the prompt box. The skill then opens each TaskURL for the live status and writes `reports/주간/주간보고_<end date>.md`.
+- `보고서 복사` copies a Markdown roll-up to paste into the meeting notes. `상세 보고서 요청` puts `/matty-task-reader 주간 보고 <기간> (#번호, …)` into the prompt box. The skill then opens each task page in 매티 for the live status and the real project name, and writes `reports/주간/주간보고_<end date>.md`.
 - Once `weeklyHour` o'clock on the last day has passed (Thursday 15:00 by default), the next mail check shows a toast and opens the pane, once a week across all sessions. If Claude Code was closed then, it happens at the first check later that week.
 - Weeks are cut by this computer's local time.
 

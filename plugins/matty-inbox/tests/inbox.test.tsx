@@ -31,73 +31,89 @@ const BAND = {
 
 const SURFACES = ['terminal', 'desktop'] as const
 const NOW = Date.parse('2026-11-10T10:00:00Z')
-const TASK = 'https://easymedia.matty.works:8443/Task/Go/'
+const SITE = 'https://tty.easymedia.me'
 
-type Message = { id: string; subject: string; body: string; date: string }
+// 알림 항목 하나: 머리말(누가 무엇을), 그 아래 글, 바로가기 주소
+type Notice = { headline: string; text: string; url: string }
+// 메일 한 통. thread가 같으면 Gmail에서 한 스레드로 합쳐진 것이다(제목이 같은 새 알림 N건).
+type Message = { id: string; date: string; items: Notice[]; thread?: string }
 
-// Gmail 커넥터가 돌려주는 메시지 모양(2026-11 실제 응답 기준)
+function taskUrl(project: string, taskNo: string, comment?: string): string {
+  return `${SITE}/project/${project}/kanban/task/${taskNo}${comment === undefined ? '' : `?comment=${comment}`}`
+}
+
+function added(who: string, project: string, taskNo: string, title: string): Notice {
+  return { headline: `${who}님이 회원님을 참여자로 추가했습니다`, text: title, url: taskUrl(project, taskNo) }
+}
+
+function assigned(who: string, project: string, taskNo: string, title: string): Notice {
+  return { headline: `${who}님이 회원님을 담당자로 지정했습니다`, text: title, url: taskUrl(project, taskNo) }
+}
+
+function mentioned(who: string, project: string, taskNo: string, title: string, comment: string): Notice {
+  return {
+    headline: `${who}님이 회원님을 언급했습니다`,
+    text: `[${title}] ${comment}`,
+    url: taskUrl(project, taskNo, '984090'),
+  }
+}
+
+// Gmail 커넥터가 돌려주는 메시지 모양(2026-12 리뉴얼 후 실제 응답 기준)
 function message(m: Message) {
+  const first = m.items[0]
+
   return {
     id: m.id,
-    threadId: m.id,
-    subject: m.subject,
+    threadId: m.thread ?? m.id,
+    subject: m.items.length === 1 && first !== undefined ? `[메티] ${first.headline}` : `[메티] 새 알림 ${m.items.length}건`,
     sender: 'matty@easymedia.net',
     date: m.date,
-    plaintextBody: m.body,
+    plaintextBody: m.items.map(item => `* *${item.headline}*\n${item.text}\n[바로가기](${item.url})`).join('\n'),
     viewUrl: `https://mail.google.com/mail/?authuser=me#all/thread-f:${m.id}`,
   }
 }
 
-function body(from: string, taskNo: string, rows: string[]): string {
-  return [` From: ${from}`, `TaskURL : ${TASK}${taskNo}`, '', ...rows].join('\n')
-}
-
 const REGISTER: Message = {
   id: 'm1',
-  subject: '[작업등록] [[2026] 자동차부품재단] [KAP] 출석 저장 후 현재 페이지 유지_1110 작업이 업데이트되었습니다.',
   date: '2026-11-10T00:12:00Z',
-  body: body('홍길동 (hong@easymedia.net)', '71060', [
-    '[KAP] 출석 저장 후 현재 페이지 유지_1110',
-    '출석 저장 후 1페이지로 돌아가는 문제 수정 요청',
-  ]),
+  items: [added('홍길동', '13266', '71060', '[KAP] 출석 저장 후 현재 페이지 유지_1110')],
 }
 
-// 예전에 등록된 작업(_1027)에 작업자로 추가되어 온 등록 메일
+// 예전에 등록된 작업(_1027)의 담당자로 지정되어 온 배정 알림
 const ASSIGNED: Message = {
   id: 'm6',
-  subject: '[작업등록] [[2026] 미래에셋그룹&자산운용 영문] [미래에셋] 메인 배너 수정_1027 작업이 업데이트되었습니다.',
   date: '2026-11-10T01:00:00Z',
-  body: body('오정선 (jeongseon@easymedia.net)', '71070', ['[미래에셋] 메인 배너 수정_1027', '배너 문구 교체']),
+  items: [assigned('오정선', '13400', '71070', '[미래에셋] 메인 배너 수정_1027')],
 }
 
 const MENTION: Message = {
   id: 'm2',
-  subject: '[[2026] HD현대오일뱅크_통합:[HD현대오일뱅크] 국,영문 홍보영상 확인_1027 ] @김학규 님 개발 반영 후 말씀..',
   date: '2026-11-10T00:41:00Z',
-  body: body('임혜경 (lim@easymedia.net)', '70985', ['@김학규 님', '개발 반영 후 말씀 부탁드립니다.']),
+  items: [
+    mentioned(
+      '임혜경',
+      '13500',
+      '70985',
+      '[HD현대오일뱅크] 국,영문 홍보영상 확인_1027',
+      '@김학규 님 개발 반영 후 말씀 부탁드립니다.',
+    ),
+  ],
 }
 
+// 배정도 멘션도 아닌 Task 알림(마감임박 등). 머리말 형식을 모르므로 기타로 둔다.
 const OTHERS: Message = {
   id: 'm3',
-  subject: '[[2026] 자동차부품재단:[자동차부품] 1:1문의 페이징 확인_1110] @고현정 님확인하였습니다.',
   date: '2026-11-10T00:30:00Z',
-  body: body('주경희 (jkh8258@easymedia.net)', '73065', ['@고현정 님', '확인하였습니다.']),
+  items: [
+    {
+      headline: 'Task 마감이 하루 남았습니다',
+      text: '[자동차부품] 1:1문의 페이징 확인_1110',
+      url: taskUrl('13266', '73065'),
+    },
+  ],
 }
 
-const DONE_REGISTER: Message = {
-  id: 'm5',
-  subject: '[작업등록] [[2026] 기가비스] [기가비스] 번역 API 생성_1105 작업이 업데이트되었습니다.',
-  date: '2026-11-05T01:00:00Z',
-  body: body('홍길동 (hong@easymedia.net)', '70900', ['[기가비스] 번역 API 생성_1105', '번역 API 만들어 주세요']),
-}
-
-const DONE: Message = {
-  id: 'm4',
-  subject: '[작업완료] [[2026] 기가비스] 고현정님이 [기가비스] 번역 API 생성_1105 작업을 완료하였습니다.',
-  date: '2026-11-09T09:00:00Z',
-  body: body('고현정 (ko@easymedia.net)', '70900', ['[기가비스] 번역 API 생성_1105', '번역 API 만들어 주세요']),
-}
-
+// 검색 결과는 스레드마다 가장 최근 메시지만 싣는다(실제 응답이 그렇다). 본문 조회는 스레드의 모든 메시지를 준다.
 function gmail(on: On, threads: () => Message[], fails: (threadId: string) => boolean = () => false) {
   on('mcp.call', (_, e) => {
     if (e.server !== 'claude.ai Gmail') throw new Error('unknown server')
@@ -105,10 +121,18 @@ function gmail(on: On, threads: () => Message[], fails: (threadId: string) => bo
       return { value: { content: [{ type: 'text', text: 'temporary failure' }], isError: true } }
     }
     const all = threads()
+    const threadOf = (m: Message) => m.thread ?? m.id
+    const latest = new Map<string, Message>()
+    for (const m of all) latest.set(threadOf(m), m)
     const data =
       e.tool === 'search_threads'
-        ? { threads: all.map(m => ({ id: m.id, messageCount: 1, messages: [{ id: m.id, threadId: m.id }] })) }
-        : { id: e.args.threadId, messageCount: 1, messages: all.filter(m => m.id === e.args.threadId).map(message) }
+        ? {
+            threads: [...latest].map(([id, m]) => ({ id, messageCount: 1, messages: [{ id: m.id, threadId: id }] })),
+          }
+        : {
+            id: e.args.threadId,
+            messages: all.filter(m => threadOf(m) === e.args.threadId).map(message),
+          }
 
     return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
   })
@@ -120,34 +144,229 @@ function quiet(on: On) {
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
 }
 
-test('새 등록·기존 작업 지정·나를 멘션을 나누고, 다른 사람 댓글은 기타로 접어 둔다', async ($, on) => {
+test('새 등록·기존 작업 배정·나를 멘션을 나누고, 그 밖의 알림은 기타로 접어 둔다', async ($, on) => {
   quiet(on)
   on('ui.toast', () => ({ value: undefined }))
-  gmail(on, () => [REGISTER, ASSIGNED, MENTION, OTHERS, DONE_REGISTER, DONE])
+  gmail(on, () => [REGISTER, ASSIGNED, MENTION, OTHERS])
 
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'refresh' })
 
     expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (1)')
-    expect((await ui.find({ type: 'Text', text: /^나를 지정·멘션/ }))?.text).toBe('나를 지정·멘션 (2)')
+    expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (2)')
     expect(await ui.find({ type: 'Text', text: /#71060 \[KAP\] 출석 저장 후 현재 페이지 유지_1110/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^출석 저장 후 1페이지로/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^신규 등록 · 참여자 추가$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /#70985 \[HD현대오일뱅크\] 국,영문 홍보영상 확인_1027$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^@김학규 님 개발 반영 후/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /#71070 \[미래에셋\] 메인 배너 수정_1027/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^작업자 지정·업데이트$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^기존 작업 배정 · 담당자 지정$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /#73065/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Button', key: 'toggle:section:comments' }))?.props.label).toBe(
-      '▸ 기타 댓글 (나를 멘션하지 않은 작업) (1)',
+    expect((await ui.find({ type: 'Button', key: 'toggle:section:others' }))?.props.label).toBe(
+      '▸ 기타 알림 (배정·멘션이 아닌 것) (1)',
     )
-    expect((await ui.find({ type: 'Button', key: 'toggle:section:closed' }))?.props.label).toBe('▸ 완료됨 (1)')
 
-    await ui.press({ key: 'toggle:section:comments' })
+    await ui.press({ key: 'toggle:section:others' })
     expect(await ui.find({ type: 'Text', text: /#73065 \[자동차부품\] 1:1문의 페이징 확인_1110/ })).toBeDefined()
-    await ui.press({ key: 'toggle:section:comments' })
+    expect(await ui.find({ type: 'Text', text: /^Task 마감이 하루 남았습니다$/ })).toBeDefined()
+    await ui.press({ key: 'toggle:section:others' })
     await ui.unmount()
   }
+})
+
+test('한 통에 여러 알림이 든 메일은 항목마다 나누고, 같은 스레드에 이어 온 메일도 읽는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  const park = '[스위트파크] 🚨개인 예약신청 내 어린이 생년 변경_1110'
+  const first: Message = {
+    id: 'd1',
+    thread: 'digest',
+    date: '2026-11-10T06:56:00Z',
+    items: [
+      added('임혜경', '13304', '1116450', park),
+      mentioned('임혜경', '13304', '1116450', park, '@김학규 과장님 확인 및 조치 부탁드립니다.'),
+    ],
+  }
+  // 제목이 같아 같은 스레드로 온 다음 메일. Task 주소가 없는 결재 알림이 앞에 끼어 있다.
+  const second: Message = {
+    id: 'd2',
+    thread: 'digest',
+    date: '2026-11-10T07:54:00Z',
+    items: [
+      { headline: '결재가 완료되었습니다', text: '연차 신청 (연차 2026-11-30, 1일)', url: `${SITE}/approval/123` },
+      assigned('주경희', '13266', '1116455', '[자동차부품] 회원 본인인증 실패 확인_1110'),
+      mentioned('임혜경', '13304', '1116450', park, '@김학규 과장님 감사합니다.'),
+    ],
+  }
+  let threads = [first]
+  gmail(on, () => threads)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  // 참여자 추가와 멘션이 한 통에 왔다: 작업 하나, 알림 두 건
+  expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (1)')
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (0)')
+  expect(await ui.find({ type: 'Text', text: /^#1116450 \[스위트파크\] 🚨개인 예약신청 내 어린이 생년 변경_1110$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'more:1116450' }))?.props.label).toBe('알림 2건 보기')
+
+  threads = [first, second]
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (1)')
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  expect(await ui.find({ type: 'Text', text: /^#1116455 \[자동차부품\] 회원 본인인증 실패 확인_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^신규 등록 · 담당자 지정$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^@김학규 과장님 감사합니다\.$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'more:1116450' }))?.props.label).toBe('알림 3건 보기')
+  // 결재 알림은 Task가 아니므로 어디에도 넣지 않는다
+  expect(await ui.find({ type: 'Text', text: /연차 신청/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /결재가 완료/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('댓글 안에 다른 작업의 주소가 있어도 알림을 쪼개지 않고 바로가기의 작업으로 묶는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const other = taskUrl('13266', '99001')
+  gmail(on, () => [
+    {
+      id: 'q1',
+      date: '2026-11-10T00:40:00Z',
+      items: [
+        mentioned('임혜경', '13500', '70985', '[HD현대오일뱅크] 국,영문 홍보영상 확인_1027', `@김학규 ${other} 이 작업과 같이 봐주세요`),
+        // 댓글이 링크 하나로 시작하는 경우
+        mentioned('주경희', '13266', '71060', '[KAP] 출석 저장 후 현재 페이지 유지_1110', `[참고](${other}) @김학규 확인 부탁`),
+      ],
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (2)')
+  expect(await ui.find({ type: 'Text', text: /^#70985 \[HD현대오일뱅크\] 국,영문 홍보영상 확인_1027$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#71060 \[KAP\] 출석 저장 후 현재 페이지 유지_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /이 작업과 같이 봐주세요$/ })).toBeDefined()
+  // 댓글에 인용된 작업은 알림이 아니다
+  expect(await ui.find({ type: 'Text', text: /#99001/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'toggle:section:others' }))?.props.label).toBe(
+    '▸ 기타 알림 (배정·멘션이 아닌 것) (0)',
+  )
+  await ui.press({ key: 'open:70985' })
+  await ui.press({ key: 'open:71060' })
+  expect(opened).toEqual([
+    ['explorer.exe', taskUrl('13500', '70985', '984090')],
+    ['explorer.exe', taskUrl('13266', '71060', '984090')],
+  ])
+  await ui.unmount()
+})
+
+test('검색 결과에 메시지 id가 없어도 같은 스레드에 이어 온 메일을 읽고, 읽은 메일을 두 번 넣지 않는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  const title = '[KAP] 문의 수정_1110'
+  const first: Message = {
+    id: 'n1',
+    thread: 'idless',
+    date: '2026-11-10T01:00:00Z',
+    items: [added('홍길동', '13266', '71500', title)],
+  }
+  const second: Message = {
+    id: 'n2',
+    thread: 'idless',
+    date: '2026-11-10T02:00:00Z',
+    items: [mentioned('홍길동', '13266', '71500', title, '@김학규 확인 부탁')],
+  }
+  let all = [first]
+  let reads = 0
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'get_thread') reads += 1
+    const data =
+      e.tool === 'search_threads' ? { threads: [{ id: 'idless', messageCount: 1 }] } : { messages: all.map(message) }
+
+    return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Button', key: 'more:71500' }))?.props.label).toBe('알림 1건 보기')
+
+  all = [first, second]
+  await ui.press({ key: 'refresh' })
+  expect(reads).toBe(2)
+  expect((await ui.find({ type: 'Button', key: 'more:71500' }))?.props.label).toBe('알림 2건 보기')
+  expect(await ui.find({ type: 'Text', text: /^@김학규 확인 부탁$/ })).toBeDefined()
+
+  // 새 메일이 없으면 다시 읽어도 건수가 늘지 않는다
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Button', key: 'more:71500' }))?.props.label).toBe('알림 2건 보기')
+  await ui.unmount()
+})
+
+test('메시지 id가 없는 스레드가 한 번에 읽는 수보다 많아도 돌아가며 다시 읽어 새 메일을 놓치지 않는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  // 스레드 70개(한 번에 본문은 60개까지 읽는다). 검색 결과는 늘 같은 순서이고 메시지 id가 없다.
+  const base: Message[] = Array.from({ length: 70 }, (_, n) => ({
+    id: `r${n}`,
+    thread: `rt${n}`,
+    date: new Date(Date.parse('2026-11-10T09:00:00Z') - n * 60_000).toISOString(),
+    items: [added('홍길동', '13900', String(82000 + n), `[T] 순환 작업 ${n}_1110`)],
+  }))
+  let all = base
+  on('mcp.call', (_, e) => {
+    const data =
+      e.tool === 'search_threads'
+        ? { threads: base.map(m => ({ id: m.thread })) }
+        : { messages: all.filter(m => m.thread === e.args.threadId).map(message) }
+
+    return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (70)')
+
+  // 검색 순서의 맨 끝 스레드에 새 메일이 붙었다
+  all = [
+    ...base,
+    {
+      id: 'r-late',
+      thread: 'rt69',
+      date: '2026-11-10T09:30:00Z',
+      items: [mentioned('홍길동', '13900', '82069', '[T] 순환 작업 69_1110', '@김학규 확인 부탁')],
+    },
+  ]
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ type: 'Button', key: 'more:82069' }))?.props.label).toBe('알림 2건 보기')
+  await ui.unmount()
+})
+
+test('예전 버전 세션이 남긴 처리 기록은 쓰지 않는다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  // 업데이트 뒤에도 켜져 있던 예전 버전 세션이 새 형식 메일을 버리면서 처리한 것으로 적어 둔 기록
+  saved.set('meta', { name: '김학규', parser: 3 })
+  saved.set('meta-4', { name: '김학규', parser: 4 })
+  saved.set('processed', [REGISTER.id])
+  saved.set('mails', [])
+  gmail(on, () => [REGISTER])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(await ui.find({ type: 'Text', text: /#71060 \[KAP\] 출석 저장 후 현재 페이지 유지_1110/ })).toBeDefined()
+  expect(saved.get('processed')).toEqual([REGISTER.id])
+  expect(saved.get('processed-4')).toEqual([REGISTER.id])
+  await ui.unmount()
 })
 
 test('확인을 누르면 확인함으로 내려가고, 같은 Task에 새 멘션이 오면 다시 올라온다', async ($, on) => {
@@ -167,14 +386,13 @@ test('확인을 누르면 확인함으로 내려가고, 같은 Task에 새 멘�
     REGISTER,
     {
       id: 'm9',
-      subject: '[[2026] 자동차부품재단:[KAP] 출석 저장 후 현재 페이지 유지_1110] @김학규 이것도 봐주세요',
       date: '2026-11-10T00:50:00Z',
-      body: body('홍길동 (hong@easymedia.net)', '71060', ['@김학규 이것도 봐주세요']),
+      items: [mentioned('홍길동', '13266', '71060', '[KAP] 출석 저장 후 현재 페이지 유지_1110', '@김학규 이것도 봐주세요')],
     },
   ]
   await ui.press({ key: 'refresh' })
 
-  expect((await ui.find({ type: 'Text', text: /^나를 지정·멘션/ }))?.text).toBe('나를 지정·멘션 (1)')
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
   expect(await ui.find({ type: 'Text', text: /^@김학규 이것도 봐주세요$/ })).toBeDefined()
   expect((await ui.find({ type: 'Button', key: 'toggle:section:checked' }))?.props.label).toBe('▸ 확인함 (0)')
   await ui.unmount()
@@ -219,25 +437,29 @@ test('처음 확인한 메일이 없어도 그 뒤에 온 메일은 알린다', 
   threads = [{ ...REGISTER, date: '2026-11-10T10:01:00Z' }]
   await ui.press({ key: 'refresh' })
 
-  expect(toasts).toEqual(['매티 등록 #71060 [KAP] 출석 저장 후 현재 페이지 유지_1110'])
+  expect(toasts).toEqual(['매티 참여자 추가 #71060 [KAP] 출석 저장 후 현재 페이지 유지_1110'])
   await ui.unmount()
 })
 
-test('댓글 작업명에 대괄호가 여러 개거나 없어도 작업명을 그대로 뽑는다', async ($, on) => {
+test('멘션 글의 작업명에 대괄호가 여러 개거나 없어도 그대로 뽑고, 댓글이 잘려 내 이름이 없어도 멘션으로 본다', async ($, on) => {
   quiet(on)
   on('ui.toast', () => ({ value: undefined }))
   gmail(on, () => [
     {
       id: 'c1',
-      subject: '[[2026] 자동차부품재단:[KAP] [긴급] 배너 수정_1110] @김학규 확인 부탁',
       date: '2026-11-10T00:10:00Z',
-      body: body('홍길동 (hong@easymedia.net)', '71100', ['@김학규 확인 부탁']),
+      items: [mentioned('홍길동', '13266', '71100', '[KAP] [긴급] 배너 수정_1110', '@김학규 확인 부탁')],
     },
     {
       id: 'c2',
-      subject: '[[2026] 기가비스:번역 API 생성_1105] @김학규 검토 부탁',
       date: '2026-11-10T00:20:00Z',
-      body: body('홍길동 (hong@easymedia.net)', '71101', ['@김학규 검토 부탁']),
+      items: [mentioned('홍길동', '13777', '71101', '번역 API 생성_1105', '@김학규 검토 부탁')],
+    },
+    // 매티가 댓글 앞부분만 보내서 뒤에 있던 @김학규가 잘렸다. 머리말이 언급이므로 멘션이다.
+    {
+      id: 'c3',
+      date: '2026-11-10T00:30:00Z',
+      items: [mentioned('주경희', '13286', '71102', '[자생한방병원] 이용후기 적용 요청_1027', '@임하은 아래 내용 수정요청 드립니다. 자생…')],
     },
   ])
 
@@ -246,27 +468,27 @@ test('댓글 작업명에 대괄호가 여러 개거나 없어도 작업명을 �
 
   expect(await ui.find({ type: 'Text', text: /^#71100 \[KAP\] \[긴급\] 배너 수정_1110$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^#71101 번역 API 생성_1105$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /· \[2026\] 자동차부품재단$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#71102 \[자생한방병원\] 이용후기 적용 요청_1027$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (3)')
   await ui.unmount()
 })
 
-test('작업명이 길어도 끝의 날짜로 기존 작업 지정을 판단한다', async ($, on) => {
+test('작업명이 길어도 끝의 날짜로 기존 작업 배정을 판단한다', async ($, on) => {
   quiet(on)
   on('ui.toast', () => ({ value: undefined }))
   const long = `[미래에셋] ${'아주 긴 작업명 '.repeat(20)}_1027`
   gmail(on, () => [
     {
       id: 'l1',
-      subject: `[작업등록] [[2026] 미래에셋] ${long} 작업이 업데이트되었습니다.`,
       date: '2026-11-10T01:00:00Z',
-      body: body('오정선 (jeongseon@easymedia.net)', '71200', [long, '내용']),
+      items: [added('오정선', '13400', '71200', long)],
     },
   ])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
 
-  expect((await ui.find({ type: 'Text', text: /^나를 지정·멘션/ }))?.text).toBe('나를 지정·멘션 (1)')
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
   expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (0)')
   await ui.unmount()
 })
@@ -313,9 +535,8 @@ test('한 번에 다 못 읽은 메일은 다음 확인 때 이어서 읽는다'
   // 50통씩 두 페이지, 한 번에 본문은 60통까지 읽는다
   const all: Message[] = Array.from({ length: 100 }, (_, n) => ({
     id: `b${n}`,
-    subject: `[작업등록] [[2026] 테스트] [T] 작업 ${n}_1110 작업이 업데이트되었습니다.`,
     date: new Date(Date.parse('2026-11-10T09:00:00Z') - n * 60_000).toISOString(),
-    body: body('홍길동 (hong@easymedia.net)', String(80000 + n), [`[T] 작업 ${n}_1110`, '내용']),
+    items: [added('홍길동', '13900', String(80000 + n), `[T] 작업 ${n}_1110`)],
   }))
   let reads = 0
   on('mcp.call', (_, e) => {
@@ -381,7 +602,7 @@ test('세션의 첫 조회 중에 도착한 메일도 알린다', async ($, on) 
 test('한 페이지가 모두 읽은 메일이면 다음 페이지를 검색하지 않는다', async ($, on) => {
   quiet(on)
   on('ui.toast', () => ({ value: undefined }))
-  const pages = [[REGISTER, MENTION], [OTHERS, DONE]]
+  const pages = [[REGISTER, MENTION], [OTHERS, ASSIGNED]]
   const searched: string[] = []
   on('mcp.call', (_, e) => {
     const token = String(e.args.pageToken ?? '0')
@@ -641,7 +862,7 @@ test('확인하지 않은 알림이 있으면 입력창 위에 건수와 열기 
 
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect(await ui.find({ type: 'Text', text: /매티 새 작업 1 · 지정·멘션 1/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /매티 새 작업 1 · 배정·멘션 1/ })).toBeDefined()
     expect((await ui.find({ type: 'Button', key: 'matty-toggle' }))?.props.label).toBe('매티 열기')
     expect(await ui.find({ type: 'Text', text: /other band/ })).toBeDefined()
     await ui.unmount()
@@ -654,12 +875,16 @@ test('메일 글의 제어 문자는 지우고 문자 참조는 풀어서 그린
   gmail(on, () => [
     {
       id: 'm7',
-      subject: '[작업등록] [[2026] 미래에셋] [미래에셋] 긴급\u0007 보안 요청_1110 작업이 업데이트되었습니다.',
       date: '2026-11-10T00:58:00Z',
-      body: body('오정선\u001b (jeongseon@easymedia.net)', '73069', [
-        '[미래에셋] 긴급 보안 요청_1110',
-        '&#39;기부운동&#39; 시스템\u0000 점검 &amp; 조치',
-      ]),
+      items: [
+        mentioned(
+          '오정선\u001b',
+          '13400',
+          '73069',
+          '[미래에셋] 긴급\u0007 보안 요청_1110',
+          '@김학규 &#39;기부운동&#39; 시스템\u0000 점검 &amp; 조치',
+        ),
+      ],
     },
   ])
 
@@ -668,7 +893,7 @@ test('메일 글의 제어 문자는 지우고 문자 참조는 풀어서 그린
     await ui.press({ key: 'refresh' })
 
     expect(await ui.find({ type: 'Text', text: /#73069 \[미래에셋\] 긴급 보안 요청_1110$/ })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /기부운동/ }))?.text).toBe("'기부운동' 시스템 점검 & 조치")
+    expect((await ui.find({ type: 'Text', text: /기부운동/ }))?.text).toBe("@김학규 '기부운동' 시스템 점검 & 조치")
     await ui.unmount()
   }
 })
@@ -676,29 +901,30 @@ test('메일 글의 제어 문자는 지우고 문자 참조는 풀어서 그린
 test('접힌 섹션은 펼쳐도 5건만 보이고 더 보기로 나머지를 펼친다', async ($, on) => {
   quiet(on)
   on('ui.toast', () => ({ value: undefined }))
-  const comments: Message[] = Array.from({ length: 8 }, (_, n) => ({
+  const notices: Message[] = Array.from({ length: 8 }, (_, n) => ({
     id: `k${n}`,
-    subject: `[[2026] 테스트:[T] 댓글 작업 ${n}_1110] @다른사람 확인`,
     date: new Date(Date.parse('2026-11-10T09:00:00Z') - n * 60_000).toISOString(),
-    body: body('홍길동 (hong@easymedia.net)', String(81000 + n), ['@다른사람 확인']),
+    items: [
+      { headline: 'Task 마감이 하루 남았습니다', text: `[T] 기타 작업 ${n}_1110`, url: taskUrl('13900', String(81000 + n)) },
+    ],
   }))
-  gmail(on, () => comments)
+  gmail(on, () => notices)
 
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'refresh' })
-    await ui.press({ key: 'toggle:section:comments' })
+    await ui.press({ key: 'toggle:section:others' })
 
     expect(await ui.find({ type: 'Text', text: /#81004 / })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /#81005 / })).toBeUndefined()
-    expect((await ui.find({ type: 'Button', key: 'all:section:comments' }))?.props.label).toBe('더 보기 (3건)')
+    expect((await ui.find({ type: 'Button', key: 'all:section:others' }))?.props.label).toBe('더 보기 (3건)')
 
-    await ui.press({ key: 'all:section:comments' })
+    await ui.press({ key: 'all:section:others' })
     expect(await ui.find({ type: 'Text', text: /#81007 / })).toBeDefined()
-    expect((await ui.find({ type: 'Button', key: 'all:section:comments' }))?.props.label).toBe('최근 5건만 보기')
+    expect((await ui.find({ type: 'Button', key: 'all:section:others' }))?.props.label).toBe('최근 5건만 보기')
 
-    await ui.press({ key: 'all:section:comments' })
-    await ui.press({ key: 'toggle:section:comments' })
+    await ui.press({ key: 'all:section:others' })
+    await ui.press({ key: 'toggle:section:others' })
     await ui.unmount()
   }
 })
@@ -789,13 +1015,31 @@ test('Task 열기는 매티 주소만 브라우저로 넘긴다', async ($, on) 
 
     return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  gmail(on, () => [REGISTER])
+  // 본문에 섞인 다른 주소(고객사 사이트 등)는 Task 주소로 치지 않는다.
+  const spoofed: Message = {
+    id: 'x1',
+    date: '2026-11-10T00:20:00Z',
+    items: [
+      {
+        headline: '홍길동님이 회원님을 참여자로 추가했습니다',
+        text: '[KAP] 가짜 주소_1110',
+        url: 'https://tty.easymedia.me.example.com/project/1/kanban/task/99999',
+      },
+    ],
+  }
+  gmail(on, () => [REGISTER, MENTION, spoofed])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
   await ui.press({ key: 'open:71060' })
+  // 멘션 알림은 댓글 위치가 붙은 주소 그대로 연다
+  await ui.press({ key: 'open:70985' })
 
-  expect(opened).toEqual([['explorer.exe', `${TASK}71060`]])
+  expect(opened).toEqual([
+    ['explorer.exe', taskUrl('13266', '71060')],
+    ['explorer.exe', taskUrl('13500', '70985', '984090')],
+  ])
+  expect(await ui.find({ type: 'Text', text: /#99999/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -816,67 +1060,61 @@ function iso(ms: number): string {
   return new Date(ms).toISOString()
 }
 
+// 프로젝트 ID: 13266 자동차부품재단(작업명 앞 [KAP]), 13777 기가비스, 13151 도봉문화재단
 const W_NEW: Message = {
   id: 'w1',
-  subject: '[작업등록] [[2026] 자동차부품재단] [KAP] 신규 화면_1109 작업이 업데이트되었습니다.',
   date: iso(local(9, 10)),
-  body: body('홍길동 (hong@easymedia.net)', '71300', ['[KAP] 신규 화면_1109', '신규 화면 만들어 주세요']),
+  items: [added('홍길동', '13266', '71300', '[KAP] 신규 화면_1109')],
 }
 
-// 예전에 등록된 작업(_1020)에 작업자로 지정됨
+// 예전에 등록된 작업(_1020)의 담당자로 지정됨
 const W_ASSIGN: Message = {
   id: 'w2',
-  subject: '[작업등록] [[2026] 기가비스] [기가비스] 메뉴 수정_1020 작업이 업데이트되었습니다.',
   date: iso(local(10, 11)),
-  body: body('오정선 (jeongseon@easymedia.net)', '71301', ['[기가비스] 메뉴 수정_1020', '메뉴 순서 변경']),
+  items: [assigned('오정선', '13777', '71301', '[기가비스] 메뉴 수정_1020')],
 }
 
-const W_ASSIGN_DONE: Message = {
+// 같은 프로젝트(13266)의 공통 작업. 작업명 앞이 [전체]여도 프로젝트 ID로 같은 묶음에 넣는다.
+const W_COMMON: Message = {
   id: 'w3',
-  subject: '[작업완료] [[2026] 기가비스] 고현정님이 [기가비스] 메뉴 수정_1020 작업을 완료하였습니다.',
-  date: iso(local(12, 16)),
-  body: body('고현정 (ko@easymedia.net)', '71301', ['[기가비스] 메뉴 수정_1020', '메뉴 순서 변경']),
+  date: iso(local(10, 9)),
+  items: [added('주경희', '13266', '71306', '[전체] 공통 점검_1110')],
 }
 
 const W_MENTION_1: Message = {
   id: 'w4',
-  subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1102] @김학규 확인 부탁',
   date: iso(local(11, 9)),
-  body: body('임혜경 (lim@easymedia.net)', '71302', ['@김학규 확인 부탁']),
+  items: [mentioned('임혜경', '13266', '71302', '[KAP] 문의 수정_1102', '@김학규 확인 부탁')],
 }
 
 const W_MENTION_2: Message = {
   id: 'w5',
-  subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1102] @김학규 한 번 더 봐주세요',
   date: iso(local(12, 14)),
-  body: body('임혜경 (lim@easymedia.net)', '71302', ['@김학규 한 번 더 봐주세요']),
+  items: [mentioned('임혜경', '13266', '71302', '[KAP] 문의 수정_1102', '@김학규 한 번 더 봐주세요')],
 }
 
 // 금요일에 온 등록(기본 기간 월~목 밖)
 const W_FRIDAY: Message = {
   id: 'w6',
-  subject: '[작업등록] [[2026] 도봉문화재단] [도봉] 공지 추가_1113 작업이 업데이트되었습니다.',
   date: iso(local(13, 10)),
-  body: body('홍길동 (hong@easymedia.net)', '71303', ['[도봉] 공지 추가_1113', '공지 추가']),
+  items: [added('홍길동', '13151', '71303', '[도봉] 공지 추가_1113')],
 }
 
 // 지난주 목요일에 온 등록
 const W_LAST_WEEK: Message = {
   id: 'w7',
-  subject: '[작업등록] [[2026] 기가비스] [기가비스] 번역 확인_1105 작업이 업데이트되었습니다.',
   date: iso(local(5, 10)),
-  body: body('홍길동 (hong@easymedia.net)', '71304', ['[기가비스] 번역 확인_1105', '번역 확인']),
+  items: [added('홍길동', '13777', '71304', '[기가비스] 번역 확인_1105')],
 }
 
-// 다른 사람을 멘션한 댓글(주간 보고에 넣지 않음)
+// 배정도 멘션도 아닌 알림(주간 보고에 넣지 않음)
 const W_OTHERS: Message = {
   id: 'w8',
-  subject: '[[2026] 자동차부품재단:[KAP] 다른 작업_1110] @고현정 확인했습니다',
   date: iso(local(10, 15)),
-  body: body('주경희 (jkh8258@easymedia.net)', '71305', ['@고현정 확인했습니다']),
+  items: [{ headline: 'Task 마감이 하루 남았습니다', text: '[KAP] 다른 작업_1110', url: taskUrl('13266', '71305') }],
 }
 
-const WEEK_MAILS = [W_NEW, W_ASSIGN, W_ASSIGN_DONE, W_MENTION_1, W_MENTION_2, W_FRIDAY, W_LAST_WEEK, W_OTHERS]
+const WEEK_MAILS = [W_NEW, W_ASSIGN, W_COMMON, W_MENTION_1, W_MENTION_2, W_FRIDAY, W_LAST_WEEK, W_OTHERS]
 
 // 세션들이 함께 쓰는 저장소를 테스트에서 들여다본다.
 function sharedStore(on: On): Map<string, unknown> {
@@ -897,7 +1135,7 @@ function sharedStore(on: On): Map<string, unknown> {
   return shared
 }
 
-test('주간 보고는 월~목에 나에게 온 신규·지정·멘션만 프로젝트별로 모은다', async ($, on) => {
+test('주간 보고는 월~목에 나에게 온 신규·배정·멘션만 프로젝트별로 모은다', async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   mock.store(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -923,14 +1161,14 @@ test('주간 보고는 월~목에 나에게 온 신규·지정·멘션만 프로
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...WEEKLY, surface })
     expect(await ui.find({ type: 'Text', text: /^이번 주 · 11\/9\(월\) ~ 11\/12\(목\)$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^프로젝트 2개 · 작업 3건 \(신규 1 · 지정 1 · 멘션 1\)$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^자동차부품재단 \(2\)$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^프로젝트 2개 · 작업 4건 \(신규 2 · 배정 1 · 멘션 1\)$/ })).toBeDefined()
+    // 프로젝트 이름은 메일에 없어서 같은 프로젝트 작업명의 [고객사]로 보인다([전체]는 이름에서 뺀다)
+    expect(await ui.find({ type: 'Text', text: /^KAP \(3\)$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^기가비스 \(1\)$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^신규 등록$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^작업자 지정·업데이트$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^기존 작업 배정$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^멘션 2회$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^완료$/ })).toBeDefined()
-    // 금요일, 지난주, 다른 사람 멘션은 넣지 않는다
+    // 금요일, 지난주, 배정·멘션이 아닌 알림은 넣지 않는다
     expect(await ui.find({ type: 'Text', text: /#71303/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /#71304/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /#71305/ })).toBeUndefined()
@@ -941,20 +1179,50 @@ test('주간 보고는 월~목에 나에게 온 신규·지정·멘션만 프로
   await ui.press({ key: 'weekly:copy' })
   expect(copied[0]?.split('\n')).toEqual([
     '## 매티 주간 작업 보고 · 11/9(월) ~ 11/12(목)',
-    '김학규 · 프로젝트 2개 · 작업 3건 (신규 1 · 지정 1 · 멘션 1)',
+    '김학규 · 프로젝트 2개 · 작업 4건 (신규 2 · 배정 1 · 멘션 1)',
     '',
-    '### 자동차부품재단 (2건)',
+    '### KAP (3건)',
     '- [신규 등록] #71300 [KAP] 신규 화면_1109 — 11/9(월) 홍길동',
+    '- [신규 등록] #71306 [전체] 공통 점검_1110 — 11/10(화) 주경희',
     '- [멘션 2회] #71302 [KAP] 문의 수정_1102 — 11/11(수) 임혜경',
     '',
     '### 기가비스 (1건)',
-    '- [지정 · 완료] #71301 [기가비스] 메뉴 수정_1020 — 11/10(화) 오정선',
+    '- [배정] #71301 [기가비스] 메뉴 수정_1020 — 11/10(화) 오정선',
     '',
-    '※ 매티 알림 메일 기준입니다. 현재 진행 상태는 매티에서 확인하세요.',
+    '※ 매티 알림 메일 기준입니다. 메일 없이 온 알림은 빠져 있고, 현재 진행 상태는 매티에서 확인하세요.',
   ])
 
   await ui.press({ key: 'weekly:ask' })
-  expect(filled).toEqual(['/matty-task-reader 주간 보고 2026-11-09 ~ 2026-11-12 (#71300, #71302, #71301)'])
+  expect(filled).toEqual(['/matty-task-reader 주간 보고 2026-11-09 ~ 2026-11-12 (#71300, #71306, #71302, #71301)'])
+  await ui.unmount()
+})
+
+test('주간 보고에서 고객사를 알 수 없는 프로젝트는 프로젝트 ID로 보이고, Task 열기는 댓글 위치를 뗀 주소를 연다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  gmail(on, () => [
+    { id: 'p1', date: iso(local(10, 10)), items: [added('주경희', '13999', '71400', '[전체] 서버 점검_1110')] },
+    { id: 'p2', date: iso(local(11, 10)), items: [mentioned('임혜경', '13266', '71302', '[KAP] 문의 수정_1102', '@김학규 확인 부탁')] },
+  ])
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  await pane.unmount()
+
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^프로젝트 13999 \(1\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^KAP \(1\)$/ })).toBeDefined()
+  await ui.press({ key: 'wopen:71302' })
+  expect(opened).toEqual([['explorer.exe', taskUrl('13266', '71302')]])
   await ui.unmount()
 })
 
@@ -976,7 +1244,7 @@ test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 
   // 끝 요일을 금요일로 늘리면 금요일 등록도 들어오고, 바꾼 기간은 저장된다
   await ui.press({ key: 'weekly:to' })
   expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 금요일')
-  expect(await ui.find({ type: 'Text', text: /^도봉문화재단 \(1\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^도봉 \(1\)$/ })).toBeDefined()
   expect(shared.get('weeklyRange')).toEqual({ from: 1, to: 5 })
   expect((await ui.find({ type: 'Button', key: 'weekly:reset' }))?.props.label).toBe('기본값(월~목)')
 
@@ -1018,7 +1286,7 @@ test('다른 세션이 바꾸거나 기본값으로 돌린 기간을 다음 메�
   shared.set('weeklyRange', { from: 1, to: 5 })
   await pane.press({ key: 'refresh' })
   expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 금요일')
-  expect(await ui.find({ type: 'Text', text: /^도봉문화재단 \(1\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^도봉 \(1\)$/ })).toBeDefined()
 
   // 다른 세션이 기본값으로 돌렸다
   shared.delete('weeklyRange')
@@ -1057,7 +1325,7 @@ test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번�
   await ui.press({ key: 'refresh' })
   await ui.press({ key: 'refresh' })
   expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([
-    '매티 주간 보고 · 11/9(월) ~ 11/12(목) 프로젝트 2개 · 작업 3건 (신규 1 · 지정 1 · 멘션 1)',
+    '매티 주간 보고 · 11/9(월) ~ 11/12(목) 프로젝트 2개 · 작업 4건 (신규 2 · 배정 1 · 멘션 1)',
   ])
   expect(opened.filter(id => id === 'matty-weekly')).toHaveLength(1)
   expect(shared.get('weeklyAlerted')).toBe(String(local(9, 0)))

@@ -1,7 +1,7 @@
 {
   "name": "matty-inbox",
-  "version": "0.2.1",
-  "description": "Reads 매티 (Matty) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were assigned or mentioned, with a toast when new ones arrive. A weekly report pane gathers the week’s tasks by project for the weekly meeting.",
+  "version": "0.3.0",
+  "description": "Reads 매티 (Matty, tty.easymedia.me) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were added, assigned or mentioned, with a toast when new ones arrive. A weekly report pane gathers the week’s tasks by project for the weekly meeting.",
   "author": {
     "name": "kims"
   },
@@ -10,7 +10,7 @@
     "myName": {
       "type": "string",
       "title": "내 매티 이름",
-      "description": "멘션(@이름)과 작업자 지정을 판단할 때 찾는 이름",
+      "description": "주간 보고 머리말에 적는 내 이름",
       "default": "김학규"
     },
     "pollMinutes": {
