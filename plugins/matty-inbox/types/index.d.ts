@@ -18,8 +18,10 @@ export type MattyMail = {
   title: string
   // 작업명 끝 _MMDD가 메일 날짜보다 앞선다(예전에 등록된 작업). 줄이기 전 작업명으로 판단한다.
   hasOldDate: boolean
-  // 매티 프로젝트 ID(Task 주소에 있다). 프로젝트 이름은 메일에 없다.
+  // 매티 프로젝트 ID(Task 주소에 있다)
   projectId?: string
+  // 매티 프로젝트 이름(예: [2026] 자동차부품재단). 메일 형식에 따라 없을 수 있다.
+  project?: string
   // 작업명 앞의 [고객사](예: 자동차부품)
   client?: string
   // 알림을 만든 사람(추가·지정·언급한 사람)

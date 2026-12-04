@@ -93,7 +93,7 @@ Opens a pane (`프롬프트 메모`) for prompts you want to keep at hand.
 
 ## matty-inbox
 
-Opens a pane (`매티 알림`) that reads 매티 notification mail (`matty@easymedia.net`, subjects starting `[메티]`) through the session's Gmail connector and groups it by Task number, so every notification shows under the task it belongs to. It follows the mail format of the renewed 매티 (`tty.easymedia.me`, 2026-12).
+Opens a pane (`매티 알림`) that reads 매티 notification mail (from `matty@easymedia.net`) through the session's Gmail connector and groups it by Task number, so every notification shows under the task it belongs to. It follows the mail of the renewed 매티 (`tty.easymedia.me`, 2026-12), whose wording changed three times in its first days; the pane reads all three forms.
 
 ```
 최근 14일 · 10:03 확인 새로고침
@@ -109,9 +109,11 @@ Opens a pane (`매티 알림`) that reads 매티 notification mail (`matty@easym
 ▸ 기타 알림 (배정·멘션이 아닌 것) (0)
 ```
 
-- One mail can carry several notifications (`[메티] 새 알림 N건`), also for different tasks. Each notification is one entry, read from its headline, the line under it, and its `바로가기` link (`https://tty.easymedia.me/project/<project id>/kanban/task/<task id>`). Mail with the same subject lands in one Gmail thread, so every message of a thread is read.
-- **새 작업 등록**: a 배정 notification (`참여자로 추가했습니다` or `담당자로 지정했습니다`) for a task not seen before, whose name date (`_MMDD`) is the mail's own day.
-- **기존 작업 배정·멘션**: a `언급했습니다` notification, or a 배정 notification for an existing task (an earlier notification for it, or a name date before the mail's day), shown as `기존 작업 배정`. A mention is told by its headline; 매티 cuts the comment text, so your name can be missing from it.
+- A notification ends at a line that is a task link (`https://tty.easymedia.me/project/<project id>/kanban/task/<task id>`, with `?comment=<id>` for a comment), alone or after a label such as `바로가기`. The lines before it are its headline and text. One mail can carry several notifications, also for different tasks, and mail with the same subject lands in one Gmail thread, so every message of a thread is read.
+- The kind is read from the front of the headline, then from the link: `[참여]`, `[담당]`, `참여자로 추가했습니다` and `담당자로 지정했습니다` are 배정; `[언급]`, `언급했습니다`, or a comment link with neither, is a mention. 매티 cuts the comment text, so your name can be missing from a mention.
+- The task name comes from `[<task name>] <comment>` or, in the current mail, `[<project>:<task name>] <comment>`. Who made the notification comes from the headline or the sender's display name (`[메티] 홍길동`).
+- **새 작업 등록**: a 배정 notification for a task not seen before, whose name date (`_MMDD`) is the mail's own day.
+- **기존 작업 배정·멘션**: a mention, or a 배정 notification for an existing task (an earlier notification for it, or a name date before the mail's day), shown as `기존 작업 배정`.
 - **기타 알림**: tasks that only have other notifications with a task link (마감임박 and the like), shown with their headline as is. Notifications without a task link (결재) and the login code mail are not read.
 - Each task is a card with a faint rounded border, one line apart. 확인함 and 기타 알림 are folded; opened, they show the 5 most recent tasks and `더 보기 (N건)` for the rest.
 - `확인` moves a task to 확인함 until a newer 배정 or mention for it arrives. `모두 확인` does it for every new one.
@@ -130,7 +132,7 @@ Opens a pane (`매티 알림`) that reads 매티 notification mail (`matty@easym
 ### 주간 보고
 
 A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period (default Monday to Thursday): new registrations, 기존 작업 배정, and mentions.
-- Tasks are grouped by project id, the project with the most tasks first, and each task shows its kind, how many mentions came in the period, and the day it first came. The mail has no project name, so a group is named after the `[고객사]` at the front of its task names (`[전체]` left out, up to three names), or `프로젝트 <id>` when there is none. Other notifications are left out.
+- Tasks are grouped by project id, the project with the most tasks first, and each task shows its kind, how many mentions came in the period, and the day it first came. A group takes the project name from the mail when the mail has one (its year prefix dropped). Otherwise it is named after the `[고객사]` at the front of its task names (`[전체]` left out, up to three names), or `프로젝트 <id>` when there is none. Other notifications are left out.
 - `시작 ○요일` / `끝 ○요일` move the period's first or last day by one. The period you set is kept for every session until you press `기본값(…)`, which goes back to `weeklyFrom`–`weeklyTo`. `◀ 이전 주` / `다음 주 ▶` look up to four weeks back.
 - `보고서 복사` copies a Markdown roll-up to paste into the meeting notes. `상세 보고서 요청` puts `/matty-task-reader 주간 보고 <기간> (#번호, …)` into the prompt box. The skill then opens each task page in 매티 for the live status and the real project name, and writes `reports/주간/주간보고_<end date>.md`.
 - Once `weeklyHour` o'clock on the last day has passed (Thursday 15:00 by default), the next mail check shows a toast and opens the pane, once a week across all sessions. If Claude Code was closed then, it happens at the first check later that week.

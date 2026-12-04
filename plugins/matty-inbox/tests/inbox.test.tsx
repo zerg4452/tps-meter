@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const PANE = {
@@ -36,7 +37,9 @@ const SITE = 'https://tty.easymedia.me'
 // 알림 항목 하나: 머리말(누가 무엇을), 그 아래 글, 바로가기 주소
 type Notice = { headline: string; text: string; url: string }
 // 메일 한 통. thread가 같으면 Gmail에서 한 스레드로 합쳐진 것이다(제목이 같은 새 알림 N건).
-type Message = { id: string; date: string; items: Notice[]; thread?: string }
+// raw가 있으면 그 제목·본문·발신자 표시 이름을 그대로 쓴다(나중에 바뀐 메일 형식을 그대로 넣을 때).
+type Raw = { subject: string; body: string; from?: string }
+type Message = { id: string; date: string; items: Notice[]; thread?: string; raw?: Raw }
 
 function taskUrl(project: string, taskNo: string, comment?: string): string {
   return `${SITE}/project/${project}/kanban/task/${taskNo}${comment === undefined ? '' : `?comment=${comment}`}`
@@ -65,11 +68,58 @@ function message(m: Message) {
   return {
     id: m.id,
     threadId: m.thread ?? m.id,
-    subject: m.items.length === 1 && first !== undefined ? `[메티] ${first.headline}` : `[메티] 새 알림 ${m.items.length}건`,
+    subject:
+      m.raw?.subject ??
+      (m.items.length === 1 && first !== undefined ? `[메티] ${first.headline}` : `[메티] 새 알림 ${m.items.length}건`),
     sender: 'matty@easymedia.net',
+    addressDisplayNames: [{ displayName: m.raw?.from ?? '메티', emailAddress: 'matty@easymedia.net' }],
     date: m.date,
-    plaintextBody: m.items.map(item => `* *${item.headline}*\n${item.text}\n[바로가기](${item.url})`).join('\n'),
+    plaintextBody:
+      m.raw?.body ?? m.items.map(item => `* *${item.headline}*\n${item.text}\n[바로가기](${item.url})`).join('\n'),
     viewUrl: `https://mail.google.com/mail/?authuser=me#all/thread-f:${m.id}`,
+  }
+}
+
+const FOOTER = '---\n이 메일은 메티 알림입니다. 수신 설정은 마이페이지 > 알림에서 바꿀 수 있습니다.'
+
+// 2026-12-03부터 오는 형식(실제 메일 그대로): 제목이 머리말이고, 본문은 [언급] 머리말, 날짜, 댓글, 라벨, 주소 순이다.
+// 댓글 줄은 작업명 앞의 [고객사]가 잘린 채로 온다.
+function cardMail(o: {
+  id: string
+  date: string
+  who: string
+  project: string
+  projectId: string
+  taskNo: string
+  title: string
+  // 머리말에 실리는 짧은 댓글과 그 아래의 긴 댓글
+  short: string
+  long: string
+  tag?: string
+}): Message {
+  const headline = `[${o.project}:${o.title}] ${o.short}`
+  const tail = o.title.replace(/^\[[^\]]*\]\s*/, '')
+
+  return {
+    id: o.id,
+    date: o.date,
+    items: [],
+    raw: {
+      subject: headline,
+      from: `[메티] ${o.who}`,
+      body: [
+        `[${o.tag ?? '언급'}] ${headline}`,
+        '',
+        '2026.11.10 오전 11:56',
+        '',
+        `  ${tail}] ${o.long}`,
+        '',
+        '댓글 보러 가기:',
+        taskUrl(o.projectId, o.taskNo, '984325'),
+        '',
+        FOOTER,
+      ].join('\n'),
+    },
   }
 }
 
@@ -355,17 +405,18 @@ test('예전 버전 세션이 남긴 처리 기록은 쓰지 않는다', async (
   on('ui.toast', () => ({ value: undefined }))
   // 업데이트 뒤에도 켜져 있던 예전 버전 세션이 새 형식 메일을 버리면서 처리한 것으로 적어 둔 기록
   saved.set('meta', { name: '김학규', parser: 3 })
-  saved.set('meta-4', { name: '김학규', parser: 4 })
+  saved.set('meta-5', { name: '김학규', parser: 5 })
   saved.set('processed', [REGISTER.id])
   saved.set('mails', [])
   gmail(on, () => [REGISTER])
 
+  await startSession($, on)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'refresh' })
+  await refreshUntil(ui, /#71060 /)
 
   expect(await ui.find({ type: 'Text', text: /#71060 \[KAP\] 출석 저장 후 현재 페이지 유지_1110/ })).toBeDefined()
   expect(saved.get('processed')).toEqual([REGISTER.id])
-  expect(saved.get('processed-4')).toEqual([REGISTER.id])
+  expect(saved.get('processed-5')).toEqual([REGISTER.id])
   await ui.unmount()
 })
 
@@ -738,6 +789,30 @@ test('이름에 Gmail이 없어도 Gmail 커넥터의 도구 구성을 가진 �
   expect(saved.get('gmailServer')).toBe(ID_SERVER)
   await ui.unmount()
 })
+
+type Engine = Parameters<TestBody>[0]
+// 새로고침을 누르고 글을 찾는 데 필요한 것만 받는다(패널 종류마다 mount의 반환 타입이 다르다).
+type Screen = {
+  press: (target: { key: string }) => Promise<unknown>
+  find: (query: { type: 'Text'; text: RegExp }) => Promise<unknown>
+}
+
+// 세션을 시작해 저장된 캐시를 읽게 한다.
+async function startSession($: Engine, on: On): Promise<void> {
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: [] }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+}
+
+// 세션 시작 때 돌기 시작한 첫 메일 확인과 겹치면 새로고침이 건너뛰어지므로, 글이 보일 때까지 새로고침을 되풀이한다.
+async function refreshUntil(ui: Screen, text: RegExp): Promise<void> {
+  for (let tries = 0; tries < 50; tries += 1) {
+    await ui.press({ key: 'refresh' })
+    if ((await ui.find({ type: 'Text', text })) !== undefined) return
+  }
+}
 
 // Gmail 커넥터의 도구를 모두 가진 서버의 도구 이름
 function gmailTools(server: string): string[] {
@@ -1329,5 +1404,454 @@ test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번�
   ])
   expect(opened.filter(id => id === 'matty-weekly')).toHaveLength(1)
   expect(shared.get('weeklyAlerted')).toBe(String(local(9, 0)))
+  await ui.unmount()
+})
+
+// ── 2026-12-03 이후 바뀐 메일 형식 ─────────────────────────────
+
+test('제목이 [[2026] 프로젝트:작업명] 댓글이고 주소가 라벨 다음 줄에 오는 메일을 멘션으로 읽는다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  gmail(on, () => [
+    cardMail({
+      id: 'v1',
+      date: iso(local(11, 11, 56)),
+      who: '임혜경',
+      project: '[2026] 롯데중앙연구소 & 스위트파크 유지보수',
+      projectId: '13304',
+      taskNo: '1047760',
+      title: '[전체] 🚨블랙박스 모니터링에 따른 조치_1109',
+      short: '@김학규 과장님 아래 현업 문의사항 전문 공유드리니 검토 후 댓글 부탁드…',
+      long: '@김학규 과장님 아래 현업 문의사항 전문 공유드리니 검토 후 댓글 부탁드립니다. (2번은 관제? 그 내용이라 안하기로 한거죠?)',
+    }),
+    // 머리말의 댓글이 잘려 내 이름이 없다. 작업명에 :이 들어 있다.
+    cardMail({
+      id: 'v2',
+      date: iso(local(11, 15, 8)),
+      who: '주경희',
+      project: '[2026] 자동차부품재단',
+      projectId: '13266',
+      taskNo: '1047886',
+      title: '[자동차부품] 1:1문의 안내문구 설정_1102',
+      short: '@김지원 대리님 퍼블리싱 진행요청 드립니다. …',
+      long: '@김지원 대리님 퍼블리싱 진행요청 드립니다. @김학규 @고현정 개발에서 먼저 설계 가능한 부분들 진행요청 드립니다.',
+    }),
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (2)')
+  expect(await ui.find({ type: 'Text', text: /^#1047760 \[전체\] 🚨블랙박스 모니터링에 따른 조치_1109$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#1047886 \[자동차부품\] 1:1문의 안내문구 설정_1102$/ })).toBeDefined()
+  // 댓글은 아래 줄의 긴 것을 쓰고, 알림을 만든 사람은 발신자 표시 이름에서 읽는다
+  expect(await ui.find({ type: 'Text', text: /검토 후 댓글 부탁드립니다\. \(2번은 관제\?/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /@김학규 @고현정 개발에서 먼저/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /임혜경 · / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /주경희 · / })).toBeDefined()
+  // 날짜 줄, 라벨, 꼬리말은 알림의 글이 아니다
+  expect(await ui.find({ type: 'Text', text: /오전 11:56/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /보러 가기|수신 설정/ })).toBeUndefined()
+  await ui.press({ key: 'open:1047760' })
+  expect(opened).toEqual([['explorer.exe', taskUrl('13304', '1047760', '984325')]])
+  await ui.unmount()
+
+  // 주간 보고는 메일에 있는 프로젝트 이름으로 묶는다(연도는 뗀다)
+  const weekly = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await weekly.find({ type: 'Text', text: /^롯데중앙연구소 & 스위트파크 유지보수 \(1\)$/ })).toBeDefined()
+  expect(await weekly.find({ type: 'Text', text: /^자동차부품재단 \(1\)$/ })).toBeDefined()
+  await weekly.unmount()
+})
+
+test('꼬리표([참여]·[담당]·[언급])가 붙은 머리말에서 배정과 멘션, 이름과 작업명을 읽는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  const link = (project: string, taskNo: string, comment?: string) =>
+    `바로가기:\n${taskUrl(project, taskNo, comment)}`
+  gmail(on, () => [
+    {
+      id: 't1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[메티] 새 알림 3건',
+        body: [
+          '[참여] 주경희 — [자동차부품] 교육 신청 or 취소 시 안내문구 설정_1110',
+          link('13266', '1047886'),
+          '[담당] 오정선 — [국제언어대학원대학교] 개발키 전달건_1110',
+          link('13400', '1116470'),
+          '[언급] 임혜경 — [참고] @김학규 과장님 Track-B 방식으로 진행하게 되었으며, 롯…',
+          '[[전체] 🚨소스코드 취약점 자가진단에 따른 조치_1027] [참고] @김학규 과장님 Track-B 방식으로 진행하게 되었으며, 롯데이노베이트 측으로 반출 요청드립니다.',
+          link('13304', '1116380', '984200'),
+          FOOTER,
+        ].join('\n'),
+      },
+    },
+    // 프로젝트 이름까지 붙은 배정 머리말
+    {
+      id: 't2',
+      date: '2026-11-10T02:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 자생한방병원:[자생한방병원] 그래프 수정_1110]',
+        from: '[메티] 주경희',
+        body: ['[참여] [[2026] 자생한방병원:[자생한방병원] 그래프 수정_1110]', '', '작업 보러 가기:', taskUrl('13286', '1116458'), '', FOOTER].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (3)')
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  expect(await ui.find({ type: 'Text', text: /^#1047886 \[자동차부품\] 교육 신청 or 취소 시 안내문구 설정_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^신규 등록 · 참여자 추가$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#1116470 \[국제언어대학원대학교\] 개발키 전달건_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^신규 등록 · 담당자 지정$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /오정선 · / })).toBeDefined()
+  // 댓글이 [로 시작해도 작업명은 아래 줄의 바깥 대괄호에서 뽑는다
+  expect(await ui.find({ type: 'Text', text: /^#1116380 \[전체\] 🚨소스코드 취약점 자가진단에 따른 조치_1027$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\[참고\] @김학규 과장님 Track-B 방식으로 진행하게 되었으며, 롯데이노베이트/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#1116458 \[자생한방병원\] 그래프 수정_1110$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'toggle:section:others' }))?.props.label).toBe(
+    '▸ 기타 알림 (배정·멘션이 아닌 것) (0)',
+  )
+  await ui.unmount()
+})
+
+test('라벨 다음 줄에 주소를 두는 메일에서는 댓글에 든 주소 줄로 알림을 끊지 않는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  const other = taskUrl('13266', '99002')
+  gmail(on, () => [
+    {
+      id: 'u1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업과 같이 봐주세요',
+        from: '[메티] 홍길동',
+        body: [
+          '[언급] [[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업과 같이 봐주세요',
+          '',
+          '2026.11.10 오전 10:00',
+          '',
+          '  문의 수정_1110] @김학규 아래 작업과 같이 봐주세요',
+          other,
+          '확인 부탁드립니다.',
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13266', '71600', '984400'),
+          '',
+          FOOTER,
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  expect(await ui.find({ type: 'Text', text: /^#71600 \[KAP\] 문의 수정_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#99002/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('작업명이 길어 머리말이 대괄호를 닫기 전에 잘려도 프로젝트와 작업명 앞부분을 뽑는다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => [
+    {
+      id: 'w1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검 결과 회신…',
+        from: '[메티] 오정선',
+        body: [
+          '[언급] [[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검 결과 회신…',
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13400', '71700', '984500'),
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(
+    await ui.find({ type: 'Text', text: /^#71700 ★급건★\[미래에셋자산운용 영문\] 금융보안원 체크리스트 자체점검 결과 회신$/ }),
+  ).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  await ui.unmount()
+})
+
+test('댓글에 라벨이 붙은 참고 주소가 있어도 알림은 한 건이고 실제 댓글 주소를 연다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  gmail(on, () => [
+    {
+      id: 'x1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+        from: '[메티] 홍길동',
+        body: [
+          '[언급] [[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+          '',
+          '2026.11.10 오전 10:00',
+          '',
+          '  문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+          '참고:',
+          taskUrl('13266', '99003'),
+          '확인 부탁드립니다.',
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13266', '71610', '984410'),
+          '',
+          FOOTER,
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  expect(await ui.find({ type: 'Text', text: /^#71610 \[KAP\] 문의 수정_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#99003/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'toggle:section:others' }))?.props.label).toBe(
+    '▸ 기타 알림 (배정·멘션이 아닌 것) (0)',
+  )
+  await ui.press({ key: 'open:71610' })
+  expect(opened).toEqual([['explorer.exe', taskUrl('13266', '71610', '984410')]])
+  await ui.unmount()
+})
+
+test('콜론 없는 바로가기 줄도 읽고, 작업명 안의 :은 프로젝트로 자르지 않는다', async ($, on) => {
+  mock.clock(on, { now: local(12, 16, 30) })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => [
+    {
+      id: 'y1',
+      date: iso(local(10, 10)),
+      items: [],
+      raw: {
+        subject: '[메티] 새 알림 2건',
+        body: [
+          '* *홍길동님이 회원님을 참여자로 추가했습니다*',
+          '[KAP] 문의: [긴급] 수정_1110',
+          `바로가기 <${taskUrl('13266', '71620')}>`,
+          '* *홍길동님이 회원님을 언급했습니다*',
+          '[[KAP] 문의: [긴급] 수정_1110] @김학규 확인 부탁',
+          `바로가기 ${taskUrl('13266', '71620', '984420')}`,
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^#71620 \[KAP\] 문의: \[긴급\] 수정_1110$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'more:71620' }))?.props.label).toBe('알림 2건 보기')
+  await ui.unmount()
+
+  // 작업명의 앞부분이 주간 보고의 프로젝트 이름이 되지 않는다
+  const weekly = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await weekly.find({ type: 'Text', text: /^KAP \(1\)$/ })).toBeDefined()
+  await weekly.unmount()
+})
+
+test('머리말이 작업명 중간에서 잘려도 아래 줄의 댓글을 보인다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => [
+    {
+      id: 'z1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검 결과 회신…',
+        from: '[메티] 오정선',
+        body: [
+          '[언급] [[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검 결과 회신…',
+          '',
+          '2026.11.10 오전 10:00',
+          '',
+          '  …자체점검 결과 회신 요청건_1029] @김학규 과장님 체크리스트 회신 부탁드립니다.',
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13400', '71710', '984510'),
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^@김학규 과장님 체크리스트 회신 부탁드립니다\.$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('새 버전으로 처음 올라오면 앞 버전의 알림을 이어받고, 메일함에 남은 메일은 다시 읽는다', async ($, on) => {
+  const saved = storage(on)
+  on('ui.toast', () => ({ value: undefined }))
+  // 앞 버전(4)이 읽어 둔 알림. 그 메일은 메일함에서 사라져 다시 읽을 수 없다.
+  saved.set('meta-4', { name: '김학규', parser: 4 })
+  saved.set('processed-4', ['gone#x', REGISTER.id])
+  saved.set('mails-4', [
+    {
+      id: 'gone#0',
+      threadId: 'gone',
+      taskNo: '71800',
+      kind: 'register',
+      role: 'participant',
+      subject: '[메티] 홍길동님이 회원님을 참여자로 추가했습니다',
+      title: '[KAP] 사라진 메일의 작업_1110',
+      hasOldDate: false,
+      projectId: '13266',
+      client: 'KAP',
+      author: '홍길동',
+      at: Date.parse('2026-11-10T00:05:00Z'),
+      excerpt: '',
+      taskUrl: taskUrl('13266', '71800'),
+    },
+    // 앞 버전이 머리말을 몰라 기타 알림으로 읽어 둔 것. 이 메일(m1)은 메일함에 남아 있다.
+    {
+      id: `${REGISTER.id}#0`,
+      threadId: REGISTER.id,
+      taskNo: '71060',
+      kind: 'other',
+      subject: '[메티] 새 알림',
+      title: '앞 버전이 잘못 읽은 제목',
+      hasOldDate: false,
+      projectId: '13266',
+      author: '메티',
+      at: Date.parse(REGISTER.date),
+      excerpt: '앞 버전이 잘못 읽은 글',
+      taskUrl: taskUrl('13266', '71060'),
+    },
+  ])
+  gmail(on, () => [REGISTER])
+
+  await startSession($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await refreshUntil(ui, /#71060 /)
+
+  expect(await ui.find({ type: 'Text', text: /^#71800 \[KAP\] 사라진 메일의 작업_1110$/ })).toBeDefined()
+  // 메일함에 남아 있는 메일은 이 버전의 규칙으로 다시 읽어, 이어받은 요약을 바꾼다
+  expect(await ui.find({ type: 'Text', text: /^#71060 \[KAP\] 출석 저장 후 현재 페이지 유지_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /앞 버전이 잘못 읽은/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /^새 작업 등록/ }))?.text).toBe('새 작업 등록 (2)')
+  expect((await ui.find({ type: 'Button', key: 'toggle:section:others' }))?.props.label).toBe(
+    '▸ 기타 알림 (배정·멘션이 아닌 것) (0)',
+  )
+  expect(saved.get('processed-5')).toEqual([REGISTER.id])
+  // 다시 읽지 못한 메일만 이어받은 것으로 남는다
+  expect(saved.get('carried-5')).toEqual(['gone'])
+  await ui.unmount()
+})
+
+test('댓글의 굵은 목록 줄과 꼬리말의 다른 주소가 있어도 실제 댓글 주소로 알림 한 건을 만든다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'Windows_NT' }))
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  gmail(on, () => [
+    {
+      id: 'f1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+        from: '[메티] 홍길동',
+        body: [
+          '[언급] [[2026] 자동차부품재단:[KAP] 문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+          '',
+          '2026.11.10 오전 10:00',
+          '',
+          '  문의 수정_1110] @김학규 아래 작업 참고해 주세요',
+          '* *먼저 볼 것*',
+          '참고:',
+          taskUrl('13266', '99004'),
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13266', '71630', '984430'),
+          '',
+          '---',
+          '이 메일은 메티 알림입니다.',
+          '수신 설정:',
+          `${SITE}/notifications?tab=settings`,
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect((await ui.find({ type: 'Text', text: /^기존 작업 배정·멘션/ }))?.text).toBe('기존 작업 배정·멘션 (1)')
+  expect(await ui.find({ type: 'Text', text: /^#71630 \[KAP\] 문의 수정_1110$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#99004/ })).toBeUndefined()
+  await ui.press({ key: 'open:71630' })
+  expect(opened).toEqual([['explorer.exe', taskUrl('13266', '71630', '984430')]])
+  await ui.unmount()
+})
+
+test('머리말이 작업명 중간에서 잘리고 아래 줄의 작업명에 대괄호가 있어도 댓글을 보인다', async ($, on) => {
+  quiet(on)
+  on('ui.toast', () => ({ value: undefined }))
+  gmail(on, () => [
+    {
+      id: 'g1',
+      date: '2026-11-10T01:00:00Z',
+      items: [],
+      raw: {
+        subject: '[[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검…',
+        from: '[메티] 오정선',
+        body: [
+          '[언급] [[2026] 미래에셋그룹&자산운용 영문:★급건★[미래에셋자산운용 영문] 금융보안원 체크리스트 자체점검…',
+          '',
+          '  …자체점검 결과 [긴급] 회신 요청건_1029] @김학규 확인 부탁드립니다',
+          '',
+          '댓글 보러 가기:',
+          taskUrl('13400', '71720', '984520'),
+        ].join('\n'),
+      },
+    },
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^@김학규 확인 부탁드립니다$/ })).toBeDefined()
   await ui.unmount()
 })

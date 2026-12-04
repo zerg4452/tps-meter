@@ -27,12 +27,17 @@ const FOLDED_SHOWN = 5
 const BLINK_MS = 800
 const DAY_MS = 86_400_000
 // 분류 규칙이 바뀌면 올린다. 저장된 캐시의 버전이나 이름 설정이 다르면 캐시를 버리고 다시 읽는다.
-const PARSER_VERSION = 4
+const PARSER_VERSION = 5
 
 // 세션이 바뀌어도 남겨 둘 값. 메일 요약은 다음 세션에서 본문을 다시 읽지 않도록 캐시로 쓴다.
 // 키에 분류 규칙 버전을 붙인다. 업데이트 뒤에도 켜져 있는 예전 버전 세션이 같은 키에 쓰면,
 // 예전 규칙으로 버린 메일의 id가 처리한 것으로 남아 새 버전이 그 메일을 읽지 않게 된다.
 const STORE_MAILS = `mails-${PARSER_VERSION}`
+// 바로 앞 버전이 남긴 알림 요약. 4에서 5로는 읽는 메일 형식만 늘었고 알림의 모양과 분류는 같아서 이어받는다.
+// 다음에 버전을 올릴 때는 이어받아도 되는지 다시 본다.
+const STORE_MAILS_BEFORE = `mails-${PARSER_VERSION - 1}`
+// 이어받은 알림 가운데 아직 이 버전으로 다시 읽지 못한 메일의 id
+const STORE_CARRIED = `carried-${PARSER_VERSION}`
 // 본문을 읽어 처리한 메시지 id(화면 캐시에서 빠진 메일도 다시 읽지 않도록 따로 둔다)
 const STORE_PROCESSED = `processed-${PARSER_VERSION}`
 const STORE_META = `meta-${PARSER_VERSION}`
@@ -51,7 +56,7 @@ const WEEKLY_BACK = 4
 // 월요일이 1, 일요일이 7
 const DAY_NAMES = ['월', '화', '수', '목', '금', '토', '일'] as const
 
-const mails = atom({ plugin: 'matty-inbox', key: 'mails' } as const, [], { shape: 'mails-4' })
+const mails = atom({ plugin: 'matty-inbox', key: 'mails' } as const, [], { shape: 'mails-5' })
 // 이 세션이 처음 메일을 가져온 시각. 그 뒤에 온 메일만 토스트로 알린다.
 const baseline = atom({ plugin: 'matty-inbox', key: 'baseline' } as const, 0)
 // 아직 매티 알림 탭에서 보지 않은 새 알림 건수. 0이 아니면 깜빡인다.
@@ -84,18 +89,26 @@ const TASK_URL =
 // 주소 전체가 Task 주소인지 볼 때 쓴다(바로가기 줄의 주소, 브라우저로 넘기기 직전의 주소).
 const TASK_LINK = new RegExp(`^${TASK_URL.source}$`, 'i')
 const GMAIL_URL = /^https:\/\/mail\.google\.com\//
-// 매티 알림 메일 형식(2026-12 리뉴얼 후 Gmail에서 확인). 제목은 모두 [메티]로 시작한다.
-//   한 건   [메티] 홍길동님이 회원님을 참여자로 추가했습니다 / 담당자로 지정했습니다 / 언급했습니다
-//   여러 건 [메티] 새 알림 N건 (한 통에 서로 다른 작업의 알림이 섞인다)
-// 본문은 알림 항목의 목록이고, 항목마다 세 줄이다.
-//   * *홍길동님이 회원님을 참여자로 추가했습니다*   머리말
-//   <작업명>  또는  [<작업명>] <댓글 앞부분>        배정이면 작업명, 멘션이면 대괄호 안이 작업명
-//   [바로가기](<Task 주소>)
-// 분류는 머리말로 한다. 댓글 앞부분은 …로 잘려서 @내이름이 본문에 없을 수 있다.
+// 매티 알림 메일은 리뉴얼 뒤 며칠 사이에 형식이 세 번 바뀌었다(2026-12-01 ~ 12-04, Gmail과 매티 알림센터에서 확인).
+//   1) 머리말 '홍길동님이 회원님을 참여자로 추가했습니다 / 담당자로 지정했습니다 / 언급했습니다',
+//      다음 줄에 작업명 또는 '[작업명] 댓글', 그다음 '[바로가기](주소)'. 한 통에 여러 알림이 든다.
+//   2) 머리말 '[참여] 홍길동 — 작업명', '[언급] 홍길동 — 댓글'(작업명은 다음 줄의 '[작업명] 댓글')
+//   3) 머리말 '[언급] [[2026] 프로젝트:작업명] 댓글…', 날짜 줄, 댓글 줄, '댓글 보러 가기:' 다음 줄에 주소.
+//      알림을 만든 사람은 발신자 표시 이름('[메티] 홍길동')에 있다.
+// 그래서 문구 하나에 맞추지 않고, 덜 바뀌는 것으로 읽는다: Task 주소가 있는 줄에서 알림을 끊고,
+// 분류는 머리말의 꼬리표·문구와 주소의 ?comment=로 정한다. 댓글은 …로 잘려서 @내이름이 없을 수 있다.
 const HEADLINE = /^(.+?)님이\s*회원님을\s*(.+)$/
 const PARTICIPANT_ACTION = /참여자로\s*추가/
 const ASSIGNEE_ACTION = /담당자로\s*지정/
 const MENTION_ACTION = /언급/
+// 머리말 앞의 꼬리표: [언급], [참여], [담당] …
+const HEAD_TAG = /^\[(언급|멘션|참여|참여자|담당|담당자|배정)\]\s*/
+// '홍길동 — 내용'(2번 형식). 이름에는 대괄호나 @가 없다.
+const NAME_DASH = /^([^[\]@—–\s][^[\]@—–]{0,19}?)\s+[—–]\s+(.+)$/
+// 프로젝트 이름 앞의 연도: [2026], [2025~2026]
+const PROJECT_YEAR = /^\[\d{4}(?:\s*[~-]\s*\d{4})?\]\s*/
+// 발신자 표시 이름 앞의 [메티]
+const SENDER_TAG = /^\[?[매메]티\]?\s*/
 // 작업명 끝의 _MMDD는 매티에서 작업을 등록한 날짜다.
 const TITLE_DATE = /_(\d{2})(\d{2})\s*$/
 // 작업명 앞의 [고객사]. 앞에 🚨, ★급건★ 같은 표시가 붙기도 한다.
@@ -284,53 +297,98 @@ function lines(body: string): string[] {
     .filter(line => line !== '')
 }
 
-// 알림 항목 하나: 머리말, 그 아래 글(작업명 또는 [작업명] 댓글), Task 주소
-type Item = { headline: string; text: string; taskNo: string; projectId: string; taskUrl: string }
+// 알림 항목 하나: 머리말, 그 아래 줄들(작업명, 댓글 등), Task 주소
+type Item = {
+  headline: string
+  more: string[]
+  taskNo: string
+  projectId: string
+  taskUrl: string
+  // 주소에 댓글 위치(?comment=)가 있다. 댓글로 가는 알림이다.
+  hasComment: boolean
+}
 
 // 굵은 글씨로 된 목록 줄(* *머리말*)
 const HEADLINE_ROW = /^[*•-]\s*\*.+\*$/
-// 주소만 있는 줄: [바로가기](주소). 평문 변환이 달라져도 읽도록 '바로가기: 주소', '바로가기 <주소>'도 받는다.
-const LINK_ROW = /^(?:\[[^\]]*\]\(\s*|바로가기\s*[:：]?\s*<?)(https?:\/\/[^\s)>]+)[)>]?$/
+// 주소로 끝나는 줄: [바로가기](주소), '라벨: 주소', '바로가기 주소', 주소만 있는 줄. 꺾쇠(<주소>)도 받는다.
+const LINK_ROW = /^(\[[^\]]*\]\(\s*|[^[\]:：]{1,20}[:：]\s*|[^[\]:：]{0,16}가기\s*)?<?(https?:\/\/[^\s)>]+)[)>]?$/
+// 주소 앞줄에 따로 오는 라벨: '댓글 보러 가기:'
+const LABEL_ROW = /^[^[\]:：]{1,20}[:：]$/
+// 구분선(---)과 날짜 줄(2026.12.04 오전 11:56)은 알림의 글이 아니다.
+const RULE_ROW = /^[-–—_=*\s]{3,}$/
+const TIME_ROW = /^\d{4}[.\-/]\s?\d{1,2}[.\-/]\s?\d{1,2}\.?\s+(?:오전|오후)?\s*\d{1,2}:\d{2}$/
 
-// 본문을 바로가기 줄마다 끊는다. 바로가기 앞에 쌓인 줄에서 머리말과 그 아래 글을 얻는다.
-// 댓글 글 안에 든 Task 주소는 항목의 끝이 아니므로, 주소만 있는 줄에서만 끊는다.
-// 바로가기가 Task 주소가 아닌 항목(결재 알림 등)과 로그인 인증 코드 메일은 Task 알림이 아니므로 버린다.
+// 메일이 알림을 어떤 줄로 시작하는지는 첫 줄로 정한다: 굵은 목록 줄(1번 형식), 꼬리표([언급] …, 2·3번 형식).
+// 댓글 안에도 굵은 목록 줄이 있을 수 있으므로, 그 메일이 쓰는 방식의 줄만 알림의 시작으로 본다.
+type HeadStyle = 'bullet' | 'tag' | 'none'
+
+function headStyle(rows: string[]): HeadStyle {
+  const first = rows[0] ?? ''
+
+  return HEADLINE_ROW.test(first) ? 'bullet' : HEAD_TAG.test(first) ? 'tag' : 'none'
+}
+
+function isHeadRow(row: string, style: HeadStyle): boolean {
+  return style === 'bullet' ? HEADLINE_ROW.test(row) : style === 'tag' ? HEAD_TAG.test(row) : false
+}
+
+// 본문을 알림마다 끊는다. 알림은 머리말 줄에서 시작해 Task 주소가 있는 줄에서 끝난다.
+// 댓글 글 안에 든 Task 주소는 알림의 끝이 아니므로, 주소로 끝나는 줄만 본다.
+// Task 주소가 없는 알림(결재 등)과 로그인 인증 코드 메일은 Task 알림이 아니므로 버린다.
 function splitItems(rows: string[]): Item[] {
+  // 라벨 줄 다음에 주소를 두는 메일이면 라벨 없이 주소만 있는 줄은 댓글에 든 주소일 수 있어 끊지 않는다.
+  const usesLabels = rows.some((row, at) => LABEL_ROW.test(row) && LINK_ROW.test(rows[at + 1] ?? ''))
+  const links = rows.map((row, at) => {
+    const link = LINK_ROW.exec(row)
+    const isBare = link !== null && link[1] === undefined
+
+    return isBare && usesLabels && !LABEL_ROW.test(rows[at - 1] ?? '') ? null : link
+  })
+  // 주소 줄 가운데 Task 주소인 것. 꼬리말의 수신 설정 주소 같은 다른 주소는 알림의 끝이 아니다.
+  const tasks = links.map(link => (link === null ? null : TASK_LINK.exec(link[2] ?? '')))
+  const style = headStyle(rows)
+  // 머리말로 알림이 나뉘는 메일이면 한 알림 안의 Task 주소 줄 가운데 마지막 것만 바로가기다.
+  // 그 앞의 것은 댓글에 든 참고 주소다('참고:' 다음 줄의 주소처럼 라벨이 붙어 있어도).
+  const isLastTask = (at: number): boolean => {
+    if (style === 'none') return true
+    for (let n = at + 1; n < rows.length; n += 1) {
+      if (isHeadRow(rows[n] ?? '', style)) return true
+      if (tasks[n] !== null && tasks[n] !== undefined) return false
+    }
+
+    return true
+  }
   const items: Item[] = []
   let pending: string[] = []
-  for (const row of rows) {
-    const link = LINK_ROW.exec(row)
-    if (link === null) {
-      pending.push(row)
-      continue
-    }
-    const url = TASK_LINK.exec(link[1] ?? '')
+  rows.forEach((row, at) => {
+    // 새 알림이 시작되면 앞 알림에서 남은 줄(Task 주소가 없던 알림의 줄)은 버린다.
+    if (isHeadRow(row, style)) pending = []
+    const url = tasks[at] ?? null
     if (url === null) {
-      // 다른 주소로 가는 항목이 끝난 것이므로 그 줄들은 다음 항목에 섞지 않는다.
-      pending = []
-      continue
+      // 머리말을 모르는 메일에서는 다른 주소로 가는 알림이 끝난 것으로 보고 그 줄들을 버린다.
+      if (style === 'none' && links[at] !== null) pending = []
+      else pending.push(row)
+      return
     }
-    // 머리말은 쌓인 줄 가운데 마지막 굵은 목록 줄이고, 없으면 첫 줄이다.
-    let start = 0
-    for (let at = pending.length - 1; at >= 0; at -= 1) {
-      if (HEADLINE_ROW.test(pending[at] ?? '')) {
-        start = at
-        break
-      }
+    if (!isLastTask(at)) {
+      pending.push(row)
+      return
     }
-    const [first = '', ...rest] = pending.slice(start)
+    const block = pending.filter(line => !LABEL_ROW.test(line) && !RULE_ROW.test(line) && !TIME_ROW.test(line))
     pending = []
     const taskNo = url[3]
-    if (taskNo === undefined) continue
+    if (taskNo === undefined) return
+    const [first = '', ...more] = block
     items.push({
       // 목록 표시(*, -)와 굵은 글씨 표시(*…*)를 뗀다.
       headline: first.replace(/^[\s*•-]+/, '').replace(/[\s*]+$/, ''),
-      text: rest.join(' ').trim(),
+      more,
       taskNo,
       projectId: url[1] ?? url[2] ?? '',
       taskUrl: url[0],
+      hasComment: url[0].includes('?comment='),
     })
-  }
+  })
 
   return items
 }
@@ -352,45 +410,151 @@ function splitMention(text: string): { title: string; comment: string } | undefi
   return undefined
 }
 
-// 작업명은 자르지 않은 채로 돌려준다. 끝의 _MMDD 날짜를 판단한 뒤에 화면용으로 줄인다.
-type Parsed = { kind: MailKind; role?: MailRole; title: string; author: string; excerpt: string }
+// '<프로젝트>:<작업명>'을 나눈다(3번 형식). 작업명에도 :이 들 수 있어(1:1문의),
+// 앞쪽이 연도로 시작하거나 뒤쪽이 [고객사]로 시작할 때만 프로젝트 이름으로 본다.
+function splitProject(text: string): { project?: string; title: string } {
+  const at = text.indexOf(':')
+  const before = at < 0 ? '' : text.slice(0, at).trim()
+  const after = at < 0 ? '' : text.slice(at + 1).trim()
+  if (before === '' || after === '') return { title: text }
+  // 연도가 없는 프로젝트 이름(파주놀이구름 운영)은 대괄호가 없을 때만 인정한다.
+  // '[KAP] 문의: [긴급] 수정'처럼 작업명 안의 :을 프로젝트로 자르지 않으려는 것이다.
+  const isPlainName = !/[[\]]/.test(before) && after.startsWith('[')
+  if (!PROJECT_YEAR.test(before) && !isPlainName) return { title: text }
 
-function parseItem(item: Item): Parsed {
-  const head = HEADLINE.exec(item.headline)
-  const author = head?.[1]?.trim() ?? ''
-  const action = head?.[2] ?? ''
-  const fallbackTitle = item.text || item.headline || '(제목 없음)'
+  return { project: before, title: after }
+}
 
-  if (PARTICIPANT_ACTION.test(action) || ASSIGNEE_ACTION.test(action)) {
-    return {
-      kind: 'register',
-      role: ASSIGNEE_ACTION.test(action) ? 'assignee' : 'participant',
-      title: fallbackTitle,
-      author,
-      // 배정 알림에는 요청 내용이 없다. 작업명만 온다.
-      excerpt: '',
+// 머리말이 무슨 알림인지 읽는다. rest는 꼬리표를 뗀 나머지 글이다.
+type Signal = { kind: MailKind; role?: MailRole; author: string; rest: string }
+
+function readSignal(item: Item): Signal {
+  const tag = HEAD_TAG.exec(item.headline)
+  if (tag !== null) {
+    const word = tag[1] ?? ''
+    const rest = item.headline.slice(tag[0].length).trim()
+    if (word === '언급' || word === '멘션') return { kind: 'mention', author: '', rest }
+
+    return { kind: 'register', role: word.startsWith('담당') ? 'assignee' : 'participant', author: '', rest }
+  }
+  const phrase = HEADLINE.exec(item.headline)
+  const author = phrase?.[1]?.trim() ?? ''
+  const action = phrase?.[2] ?? ''
+  if (ASSIGNEE_ACTION.test(action)) return { kind: 'register', role: 'assignee', author, rest: '' }
+  if (PARTICIPANT_ACTION.test(action)) return { kind: 'register', role: 'participant', author, rest: '' }
+  if (MENTION_ACTION.test(action)) return { kind: 'mention', author, rest: '' }
+  // 꼬리표도 문구도 없으면 주소로 판단한다. 댓글로 가는 알림은 나를 언급한 것이다.
+  if (phrase === null && item.hasComment) return { kind: 'mention', author: '', rest: item.headline }
+
+  return { kind: 'other', author, rest: phrase === null ? item.headline : '' }
+}
+
+// 머리말의 댓글은 짧게 잘려 온다. 아래 줄에 같은 댓글이 더 길게 있으면 그것을 쓴다.
+// 아래 줄은 '[작업명] 댓글'이거나, 작업명 앞부분이 잘린 '…작업명] 댓글'이다.
+function longerComment(more: string[], title: string, short: string): string {
+  // 머리말의 댓글 앞부분(끝의 …는 뗀다). 아래 줄의 댓글이 이것으로 시작하면 같은 댓글이다.
+  const lead = short.replace(/…$/, '').trim().slice(0, 12)
+  for (const row of more) {
+    const whole = splitMention(row)
+    if (whole !== undefined && whole.comment.length > short.length) return whole.comment
+    const cut = outerClose(row)
+    if (cut <= 0) continue
+    const tail = row.slice(0, cut).replace(/^…/, '').trim()
+    const comment = row.slice(cut + 1).trim()
+    if (comment.length <= short.length) continue
+    // 작업명의 뒷부분으로 끝나는 줄이거나, 머리말의 댓글로 시작하는 줄이다.
+    // 머리말이 작업명 중간에서 잘려 댓글이 없으면(short가 빈 글) 짝 없는 닫는 대괄호만으로 판단한다.
+    if (title.endsWith(tail) || lead === '' || comment.startsWith(lead)) return comment
+  }
+
+  return short
+}
+
+// 앞이 잘린 '…작업명] 댓글'에서 작업명을 닫는 대괄호의 위치. 작업명 안의 [긴급] 같은 쌍은 건너뛴다.
+function outerClose(row: string): number {
+  let depth = 0
+  for (let at = 0; at < row.length; at += 1) {
+    const char = row[at]
+    if (char === '[') depth += 1
+    else if (char === ']') {
+      if (depth === 0) return at
+      depth -= 1
     }
   }
-  if (MENTION_ACTION.test(action)) {
-    const mention = splitMention(item.text)
+
+  return -1
+}
+
+// 작업명은 자르지 않은 채로 돌려준다. 끝의 _MMDD 날짜를 판단한 뒤에 화면용으로 줄인다.
+type Parsed = { kind: MailKind; role?: MailRole; title: string; project?: string; author: string; excerpt: string }
+
+function parseItem(item: Item): Parsed {
+  const signal = readSignal(item)
+  const below = item.more.join(' ').trim()
+  // '홍길동 — 내용'(2번 형식)이면 이름을 떼어 둔다.
+  const dash = NAME_DASH.exec(signal.rest)
+  const author = signal.author || dash?.[1]?.trim() || ''
+  const content = dash?.[2]?.trim() ?? signal.rest
+  const base = { kind: signal.kind, ...(signal.role === undefined ? {} : { role: signal.role }), author }
+
+  if (signal.kind === 'mention') {
+    // 작업명은 '[작업명] 댓글'의 바깥 대괄호 안에 있다.
+    // 머리말이 '홍길동 — 댓글'이면 댓글이 [로 시작할 수 있으므로 아래 줄을 먼저 본다.
+    const found = dash === null ? (splitMention(content) ?? splitMention(below)) : (splitMention(below) ?? splitMention(content))
+    // 작업명이 길어 닫는 대괄호 전에 잘린 머리말('[[2026] 프로젝트:작업명 앞부분…')은 남은 부분만 쓴다.
+    const open = found === undefined && content.startsWith('[') ? content.slice(1).replace(/…$/, '').trim() : ''
+    const named =
+      found !== undefined
+        ? splitProject(found.title)
+        : open !== ''
+          ? splitProject(open)
+          : { title: below || content || '(제목 없음)' }
+    const short = found?.comment ?? (open === '' ? content : '')
 
     return {
-      kind: 'mention',
-      title: mention?.title ?? fallbackTitle,
-      author,
-      excerpt: clip(mention?.comment ?? '', 160),
+      ...base,
+      title: named.title,
+      ...(named.project === undefined ? {} : { project: named.project }),
+      excerpt: clip(longerComment(item.more, named.title, short), 160),
+    }
+  }
+  if (signal.kind === 'register') {
+    // 배정 알림에는 요청 내용이 없다. 작업명만 온다(머리말에 없으면 아래 줄).
+    const text = content || below || '(제목 없음)'
+    const inner = text.startsWith('[[') ? (splitMention(text)?.title ?? text) : text
+    const named = splitProject(inner)
+
+    return {
+      ...base,
+      title: named.title,
+      ...(named.project === undefined ? {} : { project: named.project }),
+      excerpt: '',
     }
   }
   // 마감임박처럼 아직 형식을 모르는 알림. 머리말을 그대로 보인다.
   // 글이 작업명만인지 [작업명] 뒤에 다른 글이 붙는지 모르므로, [[로 시작할 때만 바깥 대괄호를 벗긴다.
-  const mention = item.text.startsWith('[[') ? splitMention(item.text) : undefined
+  const text = below || content || '(제목 없음)'
+  const inner = text.startsWith('[[') ? (splitMention(text)?.title ?? text) : text
+  const titled = splitProject(inner)
 
   return {
-    kind: 'other',
-    title: mention?.title ?? fallbackTitle,
-    author,
+    ...base,
+    title: titled.title,
+    ...(titled.project === undefined ? {} : { project: titled.project }),
     excerpt: clip(item.headline, 160),
   }
+}
+
+// 알림을 만든 사람이 머리말에 없으면 발신자 표시 이름('[메티] 홍길동')에서 읽는다.
+function senderName(message: Record<string, unknown>): string {
+  const names = Array.isArray(message.addressDisplayNames) ? message.addressDisplayNames : []
+  for (const entry of names) {
+    if (!isRecord(entry) || !str(entry.emailAddress).toLowerCase().includes(SENDER)) continue
+
+    return plain(str(entry.displayName)).replace(SENDER_TAG, '').trim()
+  }
+
+  return ''
 }
 
 // 작업명 앞의 [고객사]. 프로젝트 이름은 메일에 없어서 주간 보고에서 묶음 이름으로 쓴다.
@@ -425,6 +589,7 @@ function toMails(message: unknown, threadId: string): MattyMail[] {
   const body = str(message.plaintextBody) || str(message.body)
   const viewUrl = str(message.viewUrl)
   const at = parseDate(message.date ?? message.internalDate)
+  const from = senderName(message)
 
   return splitItems(lines(body)).map((item, order): MattyMail => {
     const parsed = parseItem(item)
@@ -440,8 +605,9 @@ function toMails(message: unknown, threadId: string): MattyMail[] {
       title: clip(parsed.title, 120),
       hasOldDate: isOlderTitle(parsed.title, at),
       ...(item.projectId === '' ? {} : { projectId: item.projectId }),
+      ...(parsed.project === undefined ? {} : { project: clip(parsed.project, 60) }),
       ...(client === '' ? {} : { client: clip(client, 40) }),
-      author: parsed.author === '' ? '메티' : clip(parsed.author, 20),
+      author: clip(parsed.author || from || '메티', 20),
       at,
       excerpt: parsed.excerpt,
       taskUrl: item.taskUrl,
@@ -660,6 +826,9 @@ function isMail(value: unknown): value is MattyMail {
 
 let isFetching = false
 let processed: string[] = []
+// 앞 버전에서 이어받은 알림의 메시지 id. 이 버전의 규칙으로 다시 읽기 전까지는 읽은 메일로 치지 않는다.
+// 메일함에서 사라진 메일은 다시 읽을 수 없어 이어받은 요약 그대로 남는다.
+let carried: string[] = []
 // 검색 결과에 메시지 id가 없어서, 본문을 읽은 뒤에도 확인할 때마다 다시 읽는 스레드(이 세션에서 읽은 것).
 // 값은 마지막으로 읽은 차례다. 한 번에 읽는 수를 넘으면 읽은 지 오래된 것부터 돌아가며 읽는다.
 const rereadThreads = new Map<string, number>()
@@ -752,7 +921,8 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
     // 로그인 인증 코드 메일은 본문을 읽지 않도록 검색에서 뺀다.
     const query = `from:${SENDER} -subject:"인증 코드" newer_than:${settings.days}d`
     const current = await read($, mails)
-    const known = new Set([...current.map(messageIdOf), ...processed])
+    const stale = new Set(carried)
+    const known = new Set([...current.map(messageIdOf).filter(id => !stale.has(id)), ...processed])
     // 검색 결과에 메시지 id가 없는 스레드는 새 메시지가 붙었는지 알 수 없으므로 매번 다시 읽는다.
     // 이미 읽은 메시지는 아래에서 메시지 id로 걸러 두 번 넣지 않는다.
     const isKnown = (thread: ThreadRef) =>
@@ -827,14 +997,19 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
     processed = [...processed, ...done].slice(-PROCESSED_KEEP)
     const now = await $.clock.now()
     const since = now - settings.days * DAY_MS
-    const merged = [...fresh, ...current]
+    // 이어받은 알림 가운데 이번에 다시 읽은 메일의 것은 통째로 새로 읽은 것으로 바꾼다.
+    const redone = new Set(done.filter(id => stale.has(id)))
+    const merged = [...fresh, ...current.filter(mail => !redone.has(messageIdOf(mail)))]
       .filter((mail, at, all) => all.findIndex(other => other.id === mail.id) === at)
       .filter(mail => mail.at === 0 || mail.at >= since)
       .sort((a, b) => b.at - a.at)
       .slice(0, MAIL_KEEP)
+    const shown = new Set(merged.map(messageIdOf))
+    carried = carried.filter(id => !redone.has(id) && shown.has(id))
     await update($, mails, () => merged)
     await $.store.set(STORE_MAILS, merged)
     await $.store.set(STORE_PROCESSED, processed)
+    await $.store.set(STORE_CARRIED, carried)
     // 다른 세션에서 확인 처리한 것을 따라간다.
     await quietly(() => syncChecked($, now))
     // 이 세션의 첫 조회는 시작 시각을 기준으로 삼고, 조회 중에 도착한 메일은 바로 알린다.
@@ -901,12 +1076,18 @@ async function loadSaved($: EngineInterface, settings: Settings): Promise<void> 
   const meta = await $.store.get(STORE_META)
   const isSame = isRecord(meta) && meta.name === settings.myName && meta.parser === PARSER_VERSION
   if (!isSame) {
-    await $.store.set(STORE_MAILS, [])
+    // 이 버전으로 처음 올라온 것이면 바로 앞 버전의 알림 요약을 이어받는다. 매티 메일은 메일함에서 사라지기도 해서
+    // 다시 읽을 수 없는 알림이 있다. 메일함에 남아 있는 메일은 이 버전의 규칙으로 다시 읽어 요약을 바꾼다.
+    const before = isRecord(meta) ? [] : ((await storeList($, STORE_MAILS_BEFORE)) ?? []).filter(isMail)
+    carried = [...new Set(before.map(messageIdOf))]
+    await $.store.set(STORE_MAILS, before)
     await $.store.set(STORE_PROCESSED, [])
+    await $.store.set(STORE_CARRIED, carried)
     await $.store.set(STORE_META, { name: settings.myName, parser: PARSER_VERSION })
-    await update($, mails, () => [])
+    await update($, mails, () => before)
     processed = []
   } else {
+    carried = ((await storeList($, STORE_CARRIED)) ?? []).filter((id): id is string => typeof id === 'string')
     const savedMails = (await storeList($, STORE_MAILS))?.filter(isMail)
     if (savedMails !== undefined && (await read($, mails)).length === 0) {
       await update($, mails, () => savedMails)
@@ -1047,15 +1228,20 @@ function isoDay(ms: number): string {
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
 }
 
-// 메일에는 프로젝트 이름이 없고 주소에 프로젝트 ID만 있다. 같은 프로젝트의 작업명 앞 [고객사]를 모아 이름으로 쓴다.
-// 여러 프로젝트에 두루 붙는 [전체]는 이름에서 빼고, 작업이 많은 고객사부터 세 개까지 잇는다.
+// 주간 보고의 묶음 이름. 메일에 프로젝트 이름이 있으면(3번 형식) 가장 최근 것을 연도를 떼고 쓴다.
+// 없으면 같은 프로젝트의 작업명 앞 [고객사]를 모아 이름으로 쓴다.
+// 여러 프로젝트에 두루 붙는 [전체]는 빼고, 작업이 많은 고객사부터 세 개까지 잇는다.
 const COMMON_CLIENT = '전체'
 const CLIENTS_SHOWN = 3
 
 function projectNames(list: MattyMail[]): Map<string, string> {
   const clients = new Map<string, Map<string, Set<string>>>()
+  const given = new Map<string, string>()
   for (const mail of [...list].sort((a, b) => a.at - b.at)) {
-    if (mail.projectId === undefined || mail.client === undefined || mail.client === COMMON_CLIENT) continue
+    if (mail.projectId === undefined) continue
+    const name = (mail.project ?? '').replace(PROJECT_YEAR, '').trim()
+    if (name !== '') given.set(mail.projectId, name)
+    if (mail.client === undefined || mail.client === COMMON_CLIENT) continue
     const byClient = clients.get(mail.projectId) ?? new Map<string, Set<string>>()
     byClient.set(mail.client, (byClient.get(mail.client) ?? new Set<string>()).add(mail.taskNo))
     clients.set(mail.projectId, byClient)
@@ -1066,6 +1252,7 @@ function projectNames(list: MattyMail[]): Map<string, string> {
     const ordered = [...byClient.entries()].sort((a, b) => b[1].size - a[1].size).map(([client]) => client)
     names.set(projectId, ordered.slice(0, CLIENTS_SHOWN).join('·'))
   }
+  for (const [projectId, name] of given) names.set(projectId, name)
 
   return names
 }

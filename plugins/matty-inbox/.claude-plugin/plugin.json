@@ -1,6 +1,6 @@
 {
   "name": "matty-inbox",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Reads 매티 (Matty, tty.easymedia.me) notification mail from the connected Gmail connector and shows it in a side pane grouped by Task number: new task registrations and tasks where you were added, assigned or mentioned, with a toast when new ones arrive. A weekly report pane gathers the week’s tasks by project for the weekly meeting.",
   "author": {
     "name": "kims"
