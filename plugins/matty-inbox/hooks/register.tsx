@@ -64,7 +64,7 @@ const alert = atom({ plugin: 'matty-inbox', key: 'alert' } as const, 0)
 const blinkOn = atom({ plugin: 'matty-inbox', key: 'blinkOn' } as const, false)
 const IDLE: FetchStatus = { state: 'idle' }
 const status = atom({ plugin: 'matty-inbox', key: 'status' } as const, IDLE, {
-  shape: 'status-1',
+  shape: 'status-2',
 })
 const checked = atom({ plugin: 'matty-inbox', key: 'checked' } as const, {}, {
   shape: 'checked-1',
@@ -160,6 +160,9 @@ type Task = {
 type ThreadRef = { id: string; messageIds: string[]; messageCount?: number }
 
 class GmailError extends Error {}
+// 어느 서버에도 닿지 못한 경우. 세션이 막 시작되어 커넥터가 아직 연결 중일 때 난다.
+// 서버가 오류를 돌려준 경우(로그인 만료 등)와 달리 잠시 뒤에 다시 하면 된다.
+class GmailUnreachable extends GmailError {}
 
 function clip(text: string, length: number): string {
   return text.length > length ? `${text.slice(0, length - 1)}…` : text
@@ -738,7 +741,7 @@ async function callGmail(
   gmailServer = undefined
   if (refused !== undefined) throw new GmailError(refused)
   const reason = plain(failure instanceof Error ? failure.message : String(failure ?? ''))
-  throw new GmailError(
+  throw new GmailUnreachable(
     clip(
       `Gmail 커넥터에 연결하지 못했습니다(시도: ${order.join(', ')}). 커넥터가 켜져 있는데도 이러면 옵션 gmailServer에 서버 이름을 넣어 주세요. ${reason}`.trim(),
       300,
@@ -825,6 +828,11 @@ function isMail(value: unknown): value is MattyMail {
 }
 
 let isFetching = false
+// Gmail 커넥터에 닿지 못했을 때 다시 해 보기까지 기다리는 시간. 다 쓰면 실패로 보이고 확인 주기를 따른다.
+// 한 번 성공하면 처음부터 다시 쓴다.
+const RETRY_DELAYS = [15_000, 30_000, 60_000]
+let retryStep = 0
+let retryTimer: { cancel: () => void } | undefined
 let processed: string[] = []
 // 앞 버전에서 이어받은 알림의 메시지 id. 이 버전의 규칙으로 다시 읽기 전까지는 읽은 메일로 치지 않는다.
 // 메일함에서 사라진 메일은 다시 읽을 수 없어 이어받은 요약 그대로 남는다.
@@ -911,6 +919,9 @@ async function stopAlert($: EngineInterface): Promise<void> {
 async function fetchMails($: EngineInterface, settings: Settings): Promise<void> {
   if (isFetching) return
   isFetching = true
+  // 예약해 둔 재시도보다 먼저 확인하게 되었으면(새로고침, 확인 주기) 그 재시도는 거둔다.
+  retryTimer?.cancel()
+  retryTimer = undefined
   const previous = await read($, status)
   await update($, status, (): FetchStatus => ({
     state: 'loading',
@@ -1021,10 +1032,19 @@ async function fetchMails($: EngineInterface, settings: Settings): Promise<void>
     await notifyNew($, fresh, notifyAfter)
     await quietly(() => retitle($))
     if (failure !== undefined) throw failure
+    retryStep = 0
     await update($, status, (): FetchStatus => ({ state: 'ok', at: now }))
   } catch (error) {
-    const message = error instanceof GmailError ? error.message : '메일을 가져오지 못했습니다.'
-    await update($, status, (): FetchStatus => ({ state: 'error', at: Date.now(), message }))
+    const delay = error instanceof GmailUnreachable ? RETRY_DELAYS[retryStep] : undefined
+    if (delay !== undefined) {
+      // 커넥터에 닿지 못했으면 다음 확인 주기를 기다리지 않고 곧 다시 해 본다. 그동안은 실패로 보이지 않는다.
+      retryStep += 1
+      retryTimer = $.clock.after(delay, () => void quietly(() => refreshAll($, settings)))
+      await update($, status, (): FetchStatus => ({ state: 'waiting', at: Date.now() }))
+    } else {
+      const message = error instanceof GmailError ? error.message : '메일을 가져오지 못했습니다.'
+      await update($, status, (): FetchStatus => ({ state: 'error', at: Date.now(), message }))
+    }
   } finally {
     isFetching = false
   }
@@ -1158,6 +1178,7 @@ function statusText(state: FetchStatus, now: number, settings: Settings): string
   const range = `최근 ${settings.days}일`
   if (state.state === 'idle') return `${range} · 아직 확인 전`
   if (state.state === 'loading') return `${range} · 메일 확인 중…`
+  if (state.state === 'waiting') return `${range} · Gmail 연결 대기 중…`
   if (state.state === 'error') return `${range} · ${timeText(state.at, now)} 확인 실패`
 
   return `${range} · ${timeText(state.at, now)} 확인`

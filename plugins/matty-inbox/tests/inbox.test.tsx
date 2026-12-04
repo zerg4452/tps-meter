@@ -898,8 +898,118 @@ test('Gmail 서버를 찾지 못하면 옵션으로 정하는 방법을 안내�
 
   // 메일 검색어를 Gmail이 아닌 서버로 보내지 않는다.
   expect(servers).toEqual(['claude.ai Gmail', 'Gmail', 'gmail'])
+  // 처음 세 번은 커넥터가 아직 연결 중일 수 있어 실패로 보이지 않고, 그 뒤에 안내한다.
+  expect(await ui.find({ type: 'Text', text: /옵션 gmailServer/ })).toBeUndefined()
+  for (let n = 0; n < 3; n += 1) await ui.press({ key: 'refresh' })
+  expect(servers).toHaveLength(12)
   expect(await ui.find({ type: 'Text', text: /옵션 gmailServer/ })).toBeDefined()
   expect(saved.get('gmailServer')).toBeUndefined()
+  await ui.unmount()
+})
+
+// 시계를 앞으로 돌린 뒤 예약된 확인이 끝나 글이 보일 때까지 기다린다(새로고침은 누르지 않는다).
+async function shown(ui: Screen, text: RegExp): Promise<boolean> {
+  for (let tries = 0; tries < 50; tries += 1) {
+    if ((await ui.find({ type: 'Text', text })) !== undefined) return true
+  }
+
+  return false
+}
+
+test('Gmail 커넥터에 닿지 못하면 실패로 보이지 않고 15초 뒤에 다시 해서 가져온다', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  // 세션이 막 시작되어 커넥터가 아직 연결 중이다
+  let isReady = false
+  let calls = 0
+  on('mcp.call', (_, e) => {
+    calls += 1
+    if (!isReady) throw new Error('server not connected')
+    const data =
+      e.tool === 'search_threads'
+        ? { threads: [{ id: REGISTER.id, messages: [{ id: REGISTER.id }] }] }
+        : { messages: [message(REGISTER)] }
+
+    return { value: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /Gmail 연결 대기 중/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /연결하지 못했습니다|확인 실패/ })).toBeUndefined()
+  const failed = calls
+
+  // 15초가 되기 전에는 다시 하지 않는다
+  await clock.advance(14_000)
+  expect(calls).toBe(failed)
+
+  isReady = true
+  await clock.advance(1_000)
+  expect(await shown(ui, /#71060 /)).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /Gmail 연결 대기 중/ })).toBeUndefined()
+
+  // 성공한 뒤에는 예약된 재시도가 없다
+  const done = calls
+  await clock.advance(120_000)
+  expect(calls).toBe(done)
+  await ui.unmount()
+})
+
+test('세 번 다시 해도 닿지 못하면 실패 문구를 보이고 더 예약하지 않는다', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  let calls = 0
+  on('mcp.call', () => {
+    calls += 1
+    throw new Error('server not connected')
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  const each = calls
+  // 15초, 30초, 60초 뒤에 한 번씩 다시 한다. 그 시각이 되기 전에는 하지 않는다.
+  await clock.advance(15_000)
+  expect(await shown(ui, /Gmail 연결 대기 중/)).toBe(true)
+  expect(calls).toBe(each * 2)
+  await clock.advance(29_000)
+  expect(calls).toBe(each * 2)
+  await clock.advance(1_000)
+  expect(await shown(ui, /Gmail 연결 대기 중/)).toBe(true)
+  expect(calls).toBe(each * 3)
+  await clock.advance(59_000)
+  expect(calls).toBe(each * 3)
+  await clock.advance(1_000)
+  expect(await shown(ui, /연결하지 못했습니다/)).toBe(true)
+  expect(calls).toBe(each * 4)
+  expect(await ui.find({ type: 'Text', text: /확인 실패/ })).toBeDefined()
+
+  await clock.advance(600_000)
+  expect(calls).toBe(each * 4)
+  await ui.unmount()
+})
+
+test('커넥터가 오류를 돌려주면(로그인 만료 등) 다시 하지 않고 바로 실패를 보인다', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  let calls = 0
+  on('mcp.call', () => {
+    calls += 1
+
+    return { value: { content: [{ type: 'text', text: 'This connector requires authentication.' }], isError: true } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /requires authentication/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Gmail 연결 대기 중/ })).toBeUndefined()
+  const once = calls
+  await clock.advance(120_000)
+  expect(calls).toBe(once)
   await ui.unmount()
 })
 

@@ -40,6 +40,8 @@ export type FetchStatus =
   | { state: 'idle' }
   | { state: 'loading'; at?: number }
   | { state: 'ok'; at: number }
+  // Gmail 커넥터에 닿지 못해 곧 다시 해 보려고 기다리는 중
+  | { state: 'waiting'; at: number }
   | { state: 'error'; at: number; message: string }
 
 declare module 'claude-code' {
