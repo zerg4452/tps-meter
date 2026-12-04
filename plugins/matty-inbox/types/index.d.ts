@@ -33,7 +33,7 @@ export type MattyMail = {
   mailUrl?: string
 }
 
-// 주간 보고 기간: 요일 번호(월 1 ~ 일 7)
+// 주간 보고 기간: 요일 번호(월 1 ~ 일 7). to가 from보다 앞이면 다음 주 그 요일까지다(목 4 ~ 수 3은 7일).
 export type WeeklyRange = { from: number; to: number }
 
 export type FetchStatus =

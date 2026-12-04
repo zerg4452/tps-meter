@@ -45,8 +45,11 @@ const STORE_CHECKED = 'checked'
 const STORE_PANE = 'paneOpen'
 // 주간 보고 탭에서 직접 바꾼 기간(요일). 없으면 설정의 기본 기간을 쓴다.
 const STORE_WEEKLY_RANGE = 'weeklyRange'
-// 주간 보고 알림을 띄운 주(그 주 월요일 0시). 세션이 여러 개여도 한 주에 한 번만 알린다.
-const STORE_WEEKLY_ALERTED = 'weeklyAlerted'
+// 주간 보고 알림을 띄운 차수(그 차수 첫날 0시). 세션이 여러 개여도 한 차수에 한 번만 알린다.
+// 예전 버전은 'weeklyAlerted'에 그 주 월요일을 적었다. 뜻이 달라 키를 따로 쓴다.
+const STORE_WEEKLY_ALERTED = 'weeklyAlertedPeriod'
+// 알림 시각에 Claude Code가 꺼져 있었으면 이만큼 지나기 전까지는 처음 메일을 확인할 때 알린다.
+const WEEKLY_LATE_MS = 3 * 86_400_000
 
 const WEEKLY_PANE = 'matty-weekly'
 const WEEKLY_TITLE = '매티 주간 보고'
@@ -195,7 +198,8 @@ function readSettings(options: Readonly<Record<string, unknown>>): Settings {
     myName: name === '' ? '김학규' : name,
     pollMs: Math.max(1, Number.isFinite(minutes) ? minutes : 3) * 60_000,
     days: Math.min(60, Math.max(1, Number.isFinite(days) ? days : 14)),
-    weekly: fixRange({ from: dayNo(options.weeklyFrom, 1), to: dayNo(options.weeklyTo, 4) }),
+    // 기본 기간은 목요일부터 다음 주 수요일까지다(수요일에 주간 보고).
+    weekly: fixRange({ from: dayNo(options.weeklyFrom, 4), to: dayNo(options.weeklyTo, 3) }),
     weeklyHour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 15,
     gmailServer: typeof options.gmailServer === 'string' ? options.gmailServer.trim() : '',
   }
@@ -211,12 +215,11 @@ function dayNo(value: unknown, fallback: number): number {
   return at === -1 ? fallback : at + 1
 }
 
-// 끝 요일이 시작 요일보다 앞서면 시작 요일과 같게 맞춘다.
+// 요일 번호를 1~7로 맞춘다. 끝 요일이 시작 요일보다 앞이어도 된다(다음 주로 넘어가는 기간).
 function fixRange(range: WeeklyRange): WeeklyRange {
-  const from = Math.min(7, Math.max(1, Math.trunc(range.from)))
-  const to = Math.min(7, Math.max(from, Math.trunc(range.to)))
+  const day = (value: number) => Math.min(7, Math.max(1, Math.trunc(value)))
 
-  return { from, to }
+  return { from: day(range.from), to: day(range.to) }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1228,13 +1231,9 @@ function addDays(ms: number, days: number): number {
   return at.getTime()
 }
 
-// 그 주 월요일 0시(로컬 시간)
-function mondayOf(ms: number): number {
-  const at = new Date(ms)
-  at.setHours(0, 0, 0, 0)
-  at.setDate(at.getDate() - ((at.getDay() + 6) % 7))
-
-  return at.getTime()
+// 기간의 날 수. 끝 요일이 시작 요일보다 앞이면 다음 주로 넘어간다(목~수는 7일, 월~목은 4일).
+function rangeDays(range: WeeklyRange): number {
+  return ((range.to - range.from + 7) % 7) + 1
 }
 
 function dayText(ms: number): string {
@@ -1284,10 +1283,16 @@ function projectName(projectId: string | undefined, names: Map<string, string>):
   return names.get(projectId) ?? `프로젝트 ${projectId}`
 }
 
+// 주간 보고의 한 차수(로컬 시간). offset 0은 오늘이나 그 전의 가장 가까운 시작 요일 0시에 시작하는 차수이고,
+// -1은 그 앞 차수다. 목~수면 오늘이 늘 이번 차수 안에 있고, 월~목이면 금~일에는 막 끝난 차수가 이번 차수다.
 function weeklyBounds(now: number, range: WeeklyRange, offset: number): { start: number; end: number } {
-  const monday = addDays(mondayOf(now), offset * 7)
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  // 월요일이 1, 일요일이 7
+  const weekday = ((today.getDay() + 6) % 7) + 1
+  const start = addDays(today.getTime(), -((weekday - range.from + 7) % 7) + offset * 7)
 
-  return { start: addDays(monday, range.from - 1), end: addDays(monday, range.to) }
+  return { start, end: addDays(start, rangeDays(range)) }
 }
 
 function buildWeekly(list: MattyMail[], start: number, end: number): Weekly {
@@ -1405,17 +1410,17 @@ async function loadRange($: EngineInterface): Promise<void> {
   if (current.from !== next.from || current.to !== next.to) await update($, weeklyCustom, () => next)
 }
 
-// 시작 요일을 하루 뒤로(일요일 다음은 월요일). 끝 요일이 앞서게 되면 같이 민다.
+// 시작 요일을 하루 뒤로(일요일 다음은 월요일). 끝 요일은 그대로 둔다.
+// 끝 요일이 시작 요일보다 앞이 되면 다음 주로 넘어가는 기간이 된다.
 async function shiftFrom($: EngineInterface, settings: Settings): Promise<void> {
   const range = await weeklyRange($, settings)
-  const from = (range.from % 7) + 1
-  await saveRange($, { from, to: Math.max(from, range.to) })
+  await saveRange($, { from: (range.from % 7) + 1, to: range.to })
 }
 
-// 끝 요일을 하루 뒤로. 일요일 다음은 시작 요일로 돌아간다.
+// 끝 요일을 하루 뒤로(일요일 다음은 월요일). 시작 요일은 그대로 둔다.
 async function shiftTo($: EngineInterface, settings: Settings): Promise<void> {
   const range = await weeklyRange($, settings)
-  await saveRange($, { from: range.from, to: range.to >= 7 ? range.from : range.to + 1 })
+  await saveRange($, { from: range.from, to: (range.to % 7) + 1 })
 }
 
 async function moveWeek($: EngineInterface, step: number): Promise<void> {
@@ -1451,19 +1456,28 @@ async function toggleWeekly($: EngineInterface): Promise<boolean> {
   return true
 }
 
-// 끝 요일의 알림 시각이 지나면 그 주에 한 번 알리고 주간 보고 탭을 연다.
-// 그 시각에 Claude Code가 꺼져 있었으면 그 주(일요일까지) 처음 메일을 확인할 때 알린다.
+// 차수 끝 요일의 알림 시각이 지나면 그 차수에 한 번 알리고 주간 보고 탭을 연다.
+// 그 시각에 Claude Code가 꺼져 있었으면 사흘 안에 처음 메일을 확인할 때 알린다.
 async function checkWeekly($: EngineInterface, settings: Settings): Promise<void> {
   if ((await read($, status)).state !== 'ok') return
   const now = await $.clock.now()
   const range = await weeklyRange($, settings)
-  const monday = mondayOf(now)
-  const due = addDays(monday, range.to - 1) + settings.weeklyHour * 3_600_000
-  if (now < due) return
-  const week = String(monday)
-  if ((await $.store.get(STORE_WEEKLY_ALERTED)) === week) return
-  await $.store.set(STORE_WEEKLY_ALERTED, week)
-  const { start, end } = weeklyBounds(now, range, 0)
+  // 차수의 알림 시각: 끝 요일의 weeklyHour시
+  const dueOf = (bounds: { end: number }) => addDays(bounds.end, -1) + settings.weeklyHour * 3_600_000
+  // 알릴 차수는 알림 시각이 지난 가장 최근 차수다. 이번 차수가 아직이면 지난 차수다.
+  const offset = now >= dueOf(weeklyBounds(now, range, 0)) ? 0 : -1
+  const { start, end } = weeklyBounds(now, range, offset)
+  const period = String(start)
+  const alerted = await $.store.get(STORE_WEEKLY_ALERTED)
+  if (alerted === period) return
+  // 이 방식의 기록이 없는데(업데이트 뒤 처음 확인) 이미 지난 차수라면 뒤늦게 알리지 않고 기록만 남긴다.
+  // 얼마나 지났든 기록은 남겨야, 다음 차수부터는 놓친 알림을 뒤늦게라도 챙긴다.
+  if (alerted === undefined && offset < 0) {
+    await $.store.set(STORE_WEEKLY_ALERTED, period)
+    return
+  }
+  if (now - dueOf({ end }) > WEEKLY_LATE_MS) return
+  await $.store.set(STORE_WEEKLY_ALERTED, period)
   const weekly = buildWeekly(await read($, mails), start, end)
   const text =
     weekly.total === 0
@@ -1472,7 +1486,7 @@ async function checkWeekly($: EngineInterface, settings: Settings): Promise<void
   $.ui.toast(clip(text, 200))
   await quietly(() => $.ui.notify(clip(text, 200), { title: WEEKLY_TITLE }))
   if (weekly.total > 0) {
-    await update($, weeklyOffset, () => 0)
+    await update($, weeklyOffset, () => offset)
     await quietly(() => openWeekly($, false))
   }
 }

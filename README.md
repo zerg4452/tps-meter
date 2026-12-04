@@ -125,18 +125,19 @@ Opens a pane (`매티 알림`) that reads 매티 notification mail (from `matty@
 - The Gmail server is looked for in this order: the `gmailServer` option when set, a server whose name or `search_threads` description says Gmail, a server that has the Gmail connector's tools together (`search_threads`, `get_thread`, `list_labels`, `create_draft`), then `claude.ai Gmail`, `Gmail` and `gmail`. Among those, the one that answered last time goes first (remembered across sessions); a remembered name that is no longer among them is not called. The desktop app can register the connector under an id, so its name alone may not say Gmail. A server with only some of those tools is never tried, so the mail query does not go to another service. A server that answers with an error (sign-in expired, say) is passed over for the next one and not remembered. When none answers, the pane shows the names it tried. A connector that cannot be reached at all is usually still connecting, as when a session has just started: the pane then reads `Gmail 연결 대기 중…` and tries again after 15, 30 and 60 seconds before it shows the failure. A connector that answers with an error is not retried.
 - Changing `myName` (or a new version of the mail rules) drops the cached mail and reads it again.
 - Only the Gmail connector's read tools (`search_threads`, `get_thread`) are called. Mail bodies are not stored, only the task number, title, project id, client name, author, time and a short excerpt.
-- Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14), `weeklyFrom` (월), `weeklyTo` (목), `weeklyHour` (15), `gmailServer` (empty; the Gmail connector's server name or id as `/mcp` lists it, only when it is not found by itself).
+- Options (`/plugin` → matty-inbox): `myName` (default 김학규), `pollMinutes` (3), `days` (14), `weeklyFrom` (목), `weeklyTo` (수), `weeklyHour` (15), `gmailServer` (empty; the Gmail connector's server name or id as `/mcp` lists it, only when it is not found by itself).
 
 `/matty-inbox` opens or closes the pane.
 
 ### 주간 보고
 
-A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period (default Monday to Thursday): new registrations, 기존 작업 배정, and mentions.
+A second pane (`매티 주간 보고`) gathers, for the weekly meeting, the tasks that came to you in a period: new registrations, 기존 작업 배정, and mentions.
 - Tasks are grouped by project id, the project with the most tasks first, and each task shows its kind, how many mentions came in the period, and the day it first came. A group takes the project name from the mail when the mail has one (its year prefix dropped). Otherwise it is named after the `[고객사]` at the front of its task names (`[전체]` left out, up to three names), or `프로젝트 <id>` when there is none. Other notifications are left out.
-- `시작 ○요일` / `끝 ○요일` move the period's first or last day by one. The period you set is kept for every session until you press `기본값(…)`, which goes back to `weeklyFrom`–`weeklyTo`. `◀ 이전 주` / `다음 주 ▶` look up to four weeks back.
+- The default period runs from Thursday to the next Wednesday, for a weekly report on Wednesday. A period whose last day comes before its first day in the week runs into the following week. The period shown as `이번 주` is the one that starts on the most recent first day, today included.
+- `시작 ○요일` / `끝 ○요일` move the period's first or last day by one, each on its own. The period you set is kept for every session until you press `기본값(…)`, which goes back to `weeklyFrom`–`weeklyTo`. `◀ 이전 주` / `다음 주 ▶` look up to four weeks back.
 - `보고서 복사` copies a Markdown roll-up to paste into the meeting notes. `상세 보고서 요청` puts `/matty-task-reader 주간 보고 <기간> (#번호, …)` into the prompt box. The skill then opens each task page in 매티 for the live status and the real project name, and writes `reports/주간/주간보고_<end date>.md`.
-- Once `weeklyHour` o'clock on the last day has passed (Thursday 15:00 by default), the next mail check shows a toast and opens the pane, once a week across all sessions. If Claude Code was closed then, it happens at the first check later that week.
-- Weeks are cut by this computer's local time.
+- Once `weeklyHour` o'clock on the last day has passed (Wednesday 15:00 by default), the next mail check shows a toast and opens the pane, once per period across all sessions. If Claude Code was closed then, it happens at the first check within three days, and the pane opens on that period.
+- Days are cut by this computer's local time.
 
 `/matty-weekly` opens or closes it, and so does `주간 보고` at the top of the 매티 알림 pane.
 

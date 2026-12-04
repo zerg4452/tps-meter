@@ -1299,6 +1299,9 @@ const W_OTHERS: Message = {
   items: [{ headline: 'Task 마감이 하루 남았습니다', text: '[KAP] 다른 작업_1110', url: taskUrl('13266', '71305') }],
 }
 
+// 예전 기본 기간(월~목). 지금 기본 기간은 목요일부터 다음 주 수요일까지다.
+const MON_THU = { weeklyFrom: '월', weeklyTo: '목' }
+
 const WEEK_MAILS = [W_NEW, W_ASSIGN, W_COMMON, W_MENTION_1, W_MENTION_2, W_FRIDAY, W_LAST_WEEK, W_OTHERS]
 
 // 세션들이 함께 쓰는 저장소를 테스트에서 들여다본다.
@@ -1320,7 +1323,7 @@ function sharedStore(on: On): Map<string, unknown> {
   return shared
 }
 
-test('주간 보고는 월~목에 나에게 온 신규·배정·멘션만 프로젝트별로 모은다', async ($, on) => {
+test('주간 보고는 월~목에 나에게 온 신규·배정·멘션만 프로젝트별로 모은다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   mock.store(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1382,7 +1385,7 @@ test('주간 보고는 월~목에 나에게 온 신규·배정·멘션만 프로
   await ui.unmount()
 })
 
-test('주간 보고에서 고객사를 알 수 없는 프로젝트는 프로젝트 ID로 보이고, Task 열기는 댓글 위치를 뗀 주소를 연다', async ($, on) => {
+test('주간 보고에서 고객사를 알 수 없는 프로젝트는 프로젝트 ID로 보이고, Task 열기는 댓글 위치를 뗀 주소를 연다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   mock.store(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1411,7 +1414,7 @@ test('주간 보고에서 고객사를 알 수 없는 프로젝트는 프로젝�
   await ui.unmount()
 })
 
-test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 옮길 수 있다', async ($, on) => {
+test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 옮길 수 있다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   const shared = sharedStore(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1433,11 +1436,14 @@ test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 
   expect(shared.get('weeklyRange')).toEqual({ from: 1, to: 5 })
   expect((await ui.find({ type: 'Button', key: 'weekly:reset' }))?.props.label).toBe('기본값(월~목)')
 
-  // 시작 요일을 끝 요일보다 뒤로 밀면 끝 요일도 같이 밀린다
+  // 시작 요일을 끝 요일보다 뒤로 밀어도 끝 요일은 그대로다. 다음 주로 넘어가는 기간(토~금)이 된다
   for (let n = 0; n < 5; n += 1) await ui.press({ key: 'weekly:from' })
   expect((await ui.find({ type: 'Button', key: 'weekly:from' }))?.props.label).toBe('시작 토요일')
-  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 토요일')
-  expect(await ui.find({ type: 'Text', text: /^이 기간에 나에게 온/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 금요일')
+  expect(shared.get('weeklyRange')).toEqual({ from: 6, to: 5 })
+  expect(await ui.find({ type: 'Text', text: /^이번 주 · 11\/7\(토\) ~ 11\/13\(금\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^KAP \(3\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^도봉 \(1\)$/ })).toBeDefined()
 
   await ui.press({ key: 'weekly:reset' })
   expect(shared.has('weeklyRange')).toBe(false)
@@ -1455,7 +1461,7 @@ test('주간 보고 기간을 바꾸면 저장되고, 기본값과 지난주로 
   await ui.unmount()
 })
 
-test('다른 세션이 바꾸거나 기본값으로 돌린 기간을 다음 메일 확인 때 따라간다', async ($, on) => {
+test('다른 세션이 바꾸거나 기본값으로 돌린 기간을 다음 메일 확인 때 따라간다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   const shared = sharedStore(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1482,7 +1488,7 @@ test('다른 세션이 바꾸거나 기본값으로 돌린 기간을 다음 메�
   await pane.unmount()
 })
 
-test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번만 알리고 탭을 연다', async ($, on) => {
+test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번만 알리고 탭을 연다', { options: MON_THU }, async ($, on) => {
   const clock = mock.clock(on, { now: local(12, 14, 50) })
   const shared = sharedStore(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1513,13 +1519,13 @@ test('끝 요일 알림 시각이 지나면 주간 보고를 한 주에 한 번�
     '매티 주간 보고 · 11/9(월) ~ 11/12(목) 프로젝트 2개 · 작업 4건 (신규 2 · 배정 1 · 멘션 1)',
   ])
   expect(opened.filter(id => id === 'matty-weekly')).toHaveLength(1)
-  expect(shared.get('weeklyAlerted')).toBe(String(local(9, 0)))
+  expect(shared.get('weeklyAlertedPeriod')).toBe(String(local(9, 0)))
   await ui.unmount()
 })
 
 // ── 2026-12-03 이후 바뀐 메일 형식 ─────────────────────────────
 
-test('제목이 [[2026] 프로젝트:작업명] 댓글이고 주소가 라벨 다음 줄에 오는 메일을 멘션으로 읽는다', async ($, on) => {
+test('제목이 [[2026] 프로젝트:작업명] 댓글이고 주소가 라벨 다음 줄에 오는 메일을 멘션으로 읽는다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   mock.store(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1760,7 +1766,7 @@ test('댓글에 라벨이 붙은 참고 주소가 있어도 알림은 한 건이
   await ui.unmount()
 })
 
-test('콜론 없는 바로가기 줄도 읽고, 작업명 안의 :은 프로젝트로 자르지 않는다', async ($, on) => {
+test('콜론 없는 바로가기 줄도 읽고, 작업명 안의 :은 프로젝트로 자르지 않는다', { options: MON_THU }, async ($, on) => {
   mock.clock(on, { now: local(12, 16, 30) })
   mock.store(on)
   on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
@@ -1963,5 +1969,197 @@ test('머리말이 작업명 중간에서 잘리고 아래 줄의 작업명에 �
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
   expect(await ui.find({ type: 'Text', text: /^@김학규 확인 부탁드립니다$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+// ── 목요일부터 다음 주 수요일까지(기본 기간) ─────────────────────
+
+test('기본 기간은 목요일부터 다음 주 수요일까지이고, 목요일이 되면 새 차수로 넘어간다', async ($, on) => {
+  // 2026-11-11은 수요일이다
+  mock.clock(on, { now: local(11, 16, 30) })
+  mock.store(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const filled: string[] = []
+  on('prompt.fill', (_, e) => {
+    filled.push(e.text)
+
+    return { isFilled: true }
+  })
+  gmail(on, () => WEEK_MAILS)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  await pane.unmount()
+
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^이번 주 · 11\/5\(목\) ~ 11\/11\(수\)$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'weekly:from' }))?.props.label).toBe('시작 목요일')
+  expect((await ui.find({ type: 'Button', key: 'weekly:to' }))?.props.label).toBe('끝 수요일')
+  expect(await ui.find({ type: 'Button', key: 'weekly:reset' })).toBeUndefined()
+  // 지난주 목요일(11/5)에 온 것부터 이번 주 수요일(11/11)에 온 것까지 들어간다
+  expect(await ui.find({ type: 'Text', text: /^프로젝트 2개 · 작업 5건 \(신규 3 · 배정 1 · 멘션 1\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^KAP \(3\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^기가비스 \(2\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#71304 \[기가비스\] 번역 확인_1105/ })).toBeDefined()
+  // 이번 주 목요일(11/12)과 금요일(11/13)에 온 것은 다음 차수다
+  expect(await ui.find({ type: 'Text', text: /#71303/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^멘션$/ })).toBeDefined()
+
+  await ui.press({ key: 'weekly:ask' })
+  expect(filled).toEqual(['/matty-task-reader 주간 보고 2026-11-05 ~ 2026-11-11 (#71300, #71306, #71302, #71304, #71301)'])
+  await ui.unmount()
+})
+
+test('목요일이 되면 새 차수로 넘어가고, 어제까지의 차수는 지난주로 넘겨 본다', async ($, on) => {
+  // 2026-11-12는 목요일이다
+  mock.clock(on, { now: local(12, 9, 0) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  // 어제 끝난 차수는 이미 알렸다
+  shared.set('weeklyAlertedPeriod', String(local(5, 0)))
+  gmail(on, () => WEEK_MAILS)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'refresh' })
+  await pane.unmount()
+
+  const ui = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^이번 주 · 11\/12\(목\) ~ 11\/18\(수\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#71300/ })).toBeUndefined()
+  await ui.press({ key: 'weekly:prev' })
+  expect(await ui.find({ type: 'Text', text: /^지난주 · 11\/5\(목\) ~ 11\/11\(수\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /#71300 \[KAP\] 신규 화면_1109/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('수요일 알림 시각이 지나면 목~수 차수를 한 번 알리고 탭을 연다', async ($, on) => {
+  const clock = mock.clock(on, { now: local(11, 14, 50) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  const opened: string[] = []
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+
+    return { value: { isPlaced: true } }
+  })
+  gmail(on, () => WEEK_MAILS)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  // 수요일 15시 전에는 알리지 않는다
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([])
+
+  await clock.advance(15 * 60_000)
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([
+    '매티 주간 보고 · 11/5(목) ~ 11/11(수) 프로젝트 2개 · 작업 5건 (신규 3 · 배정 1 · 멘션 1)',
+  ])
+  expect(opened.filter(id => id === 'matty-weekly')).toHaveLength(1)
+  // 알린 차수는 그 차수의 첫날(11/5 목요일)로 적는다
+  expect(shared.get('weeklyAlertedPeriod')).toBe(String(local(5, 0)))
+  await ui.unmount()
+})
+
+test('알림 시각에 꺼져 있었으면 사흘 안에 처음 확인할 때 지난 차수를 알리고, 그 뒤에는 알리지 않는다', async ($, on) => {
+  // 목요일 아침. 수요일 15시에는 앱이 꺼져 있었다
+  mock.clock(on, { now: local(12, 9, 0) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  // 그 앞 차수(10/29 목 ~ 11/4 수)는 알렸다
+  shared.set('weeklyAlertedPeriod', String(new Date(2026, 9, 29).getTime()))
+  gmail(on, () => WEEK_MAILS)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([
+    '매티 주간 보고 · 11/5(목) ~ 11/11(수) 프로젝트 2개 · 작업 5건 (신규 3 · 배정 1 · 멘션 1)',
+  ])
+  expect(shared.get('weeklyAlertedPeriod')).toBe(String(local(5, 0)))
+  // 열린 주간 보고 탭은 알린 차수(지난주)를 보인다
+  const weekly = await $.ui.mount({ ...WEEKLY, surface: 'desktop' })
+  expect(await weekly.find({ type: 'Text', text: /^지난주 · 11\/5\(목\) ~ 11\/11\(수\)$/ })).toBeDefined()
+  await weekly.unmount()
+  await ui.unmount()
+})
+
+test('알림 시각에서 사흘이 넘게 지났으면 지난 차수를 알리지 않는다', async ($, on) => {
+  // 일요일 오후. 수요일 15시에서 사흘이 넘었다
+  mock.clock(on, { now: local(15, 16, 0) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  const before = String(new Date(2026, 9, 29).getTime())
+  shared.set('weeklyAlertedPeriod', before)
+  gmail(on, () => WEEK_MAILS)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([])
+  expect(shared.get('weeklyAlertedPeriod')).toBe(before)
+  await ui.unmount()
+})
+
+test('차수 알림 기록이 없는 채로 올라오면(업데이트 직후) 지난 차수는 알리지 않고 기록만 남긴다', async ($, on) => {
+  // 금요일. 이번 차수(11/12~11/18)의 알림 시각은 아직이고, 지난 차수의 알림 시각은 이틀 전이다
+  mock.clock(on, { now: local(13, 10, 0) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  // 예전 버전이 적어 둔 기록(그 주 월요일)은 쓰지 않는다
+  shared.set('weeklyAlerted', String(local(9, 0)))
+  gmail(on, () => WEEK_MAILS)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([])
+  expect(shared.get('weeklyAlertedPeriod')).toBe(String(local(5, 0)))
+  expect(shared.get('weeklyAlerted')).toBe(String(local(9, 0)))
+  await ui.unmount()
+})
+
+test('차수 알림 기록이 없으면 알림 시각에서 사흘이 넘었어도 기록을 남겨, 다음 차수의 늦은 알림을 챙긴다', async ($, on) => {
+  // 월요일. 지난 차수(11/5~11/11)의 알림 시각에서 사흘이 넘었다
+  mock.clock(on, { now: local(16, 10, 0) })
+  const shared = sharedStore(on)
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-surface' } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  gmail(on, () => WEEK_MAILS)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(toasts.filter(text => text.startsWith('매티 주간 보고'))).toEqual([])
+  expect(shared.get('weeklyAlertedPeriod')).toBe(String(local(5, 0)))
   await ui.unmount()
 })
